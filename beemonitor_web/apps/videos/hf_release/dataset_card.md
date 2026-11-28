@@ -40,6 +40,23 @@ the hardware to build the camera unit, and the source code at the paper's releas
 sites in State College, Pennsylvania, from {{FIRST_DAY}} to {{LAST_DAY}}. {{N_CV}} of them form the
 computer-vision evaluation: a reviewer checked every exit and entry in them (`in_cv_evaluation = true`).
 
+The videos and tables are CC BY 4.0; the models, code and hardware files are AGPL-3.0 (see Licence).
+
+## Evaluation
+
+The pipeline against the reviewers, on the {{N_CV}} reviewed clips (24.4 h) from Site 1 and Site 2, as in the
+paper:
+
+| Measure | Precision | Recall | n |
+|---|---|---|---|
+| Exits | 0.91 | 0.98 | 1,196 |
+| Entries | 0.91 | 0.97 | 1,189 |
+| Foraging trips | 0.83 | 0.95 | 825 |
+
+n is the number of exits, entries or trips in the reviewed clips (true positives plus false negatives).
+They are computed from `tables/review_events.csv` and `tables/review_trips.csv` (see `REPRODUCE.md`).
+The insect detector scores mAP50 0.978 and mAP50-95 0.717 on its validation frames.
+
 ## Layout
 
 | Path | What it is |

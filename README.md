@@ -126,23 +126,38 @@ More in [`src/README.md`](src/README.md).
 
 ## Accuracy
 
-Validated on bee hotels against 110 minutes of video with 300 hand-annotated foraging events
+On 147 hand-reviewed clips (24.4 h) from the two 2024 field sites
 ([preprint](https://www.biorxiv.org/content/10.64898/2026.07.10.737879v1)):
 
-| Mode | Precision | Recall | F1 |
+| Measure | Precision | Recall | n |
 |---|---|---|---|
-| Full tracking | 93.9% | 87.7% | 0.907 |
-| Two-mode adaptive | 92.0% | 84.3% | 0.880 |
+| Exits | 0.91 | 0.98 | 1,196 |
+| Entries | 0.91 | 0.97 | 1,189 |
+| Foraging trips | 0.83 | 0.95 | 825 |
+
+n is the number of exits, entries or trips in the reviewed clips. The insect detector (YOLO26m) scores
+mAP50 0.978 on its validation frames.
+
+## Data
+
+The 2024 videos (6,304 clips, 1.26 TB), the tables behind every figure, the detectors with their training
+data and the hardware print files are on Hugging Face:
+[eai6/beemonitor-2024](https://huggingface.co/datasets/eai6/beemonitor-2024). The code as published is
+release [`paper-v1.0`](https://github.com/eai6/BeeMonitor/releases/tag/paper-v1.0).
 
 ## Development
 
 ```bash
 # Analysis engine
+pip install -e ".[dev]"
 PYTHONPATH=src python -m pytest src/beemonitor/tests
 
-# Web platform
+# Web platform (SQLite; the bucket names are placeholders, nothing reaches AWS)
 cd beemonitor_web && pip install -r requirements/development.txt
-DJANGO_SETTINGS_MODULE=config.settings.development python manage.py test
+DJANGO_ENV=development AWS_REGION=us-east-1 AWS_S3_BUCKET_RAW_VIDEOS=test-raw \
+  AWS_S3_BUCKET_PROCESSED=test-processed AWS_S3_BUCKET_MODELS=test-models \
+  AWS_S3_BUCKET_USER_CONFIGS=test-configs python manage.py test
+cd ..
 
 # Docs
 pip install -r docs/requirements.txt && mkdocs serve
