@@ -34,7 +34,7 @@ Everything behind *BeeMonitor: Automated IoT video surveillance and an AI-powere
 system for monitoring the foraging and nesting behavior of cavity-nesting solitary bees*
 ([bioRxiv](https://www.biorxiv.org/content/10.64898/2026.07.10.737879v1)): the video of the 2024 field
 season, the tables behind every figure, the two detection models with the frames they were trained on,
-and the source code at the paper's release.
+the hardware to build the camera unit, and the source code at the paper's release.
 
 {{N_CLIPS}} clips (about 10 minutes each, {{TB}} TB) recorded by BeeMonitor units at bee hotels at two
 sites in State College, Pennsylvania, from {{FIRST_DAY}} to {{LAST_DAY}}. {{N_CV}} of them form the
@@ -54,6 +54,7 @@ computer-vision evaluation: a reviewer checked every exit and entry in them (`in
 | `models/insect_detector_yolo26m/` | The insect detector the paper used (YOLO26m): weights, training settings, per-epoch metrics |
 | `models/nest_detector_yolo12m/` | The nest and hotel detector (YOLOv12m) |
 | `training_data/*.zip` | Each model's training frames and labels in YOLO format, with its train/validation split |
+| `hardware/` | The field unit: the case's 3D-print files (STL), the bill of parts and the assembly manual |
 | `code/` | The source code at the paper's release ({{CODE_TAG}}) |
 | `REPRODUCE.md` | How to reproduce the figures and the CV evaluation |
 
@@ -97,8 +98,8 @@ appear in a clip and want it removed, open a discussion on this dataset.
 
 ## Licence
 
-Videos and tables: CC BY 4.0. Models and code: AGPL-3.0 (the models were trained with Ultralytics,
-which is AGPL-3.0).
+Videos and tables: CC BY 4.0. Models, code and hardware files: AGPL-3.0 (the models were trained with
+Ultralytics, which is AGPL-3.0).
 
 ## Citation
 

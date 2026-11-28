@@ -9,7 +9,10 @@ Every step can be re-run; what is already on the Hub is skipped.
     python manage.py export_hf_release models   --repo eai6/beemonitor-2024 --insect-job 123
     python manage.py export_hf_release training --repo eai6/beemonitor-2024 --insect-job 123
     python manage.py export_hf_release videos   --repo eai6/beemonitor-2024 [--limit 2] [--dry-run]
-    python manage.py export_hf_release code     --repo eai6/beemonitor-2024 --code-tag v1.0-paper
+    python manage.py export_hf_release code     --repo eai6/beemonitor-2024 --code-tag paper-v1.0
+    python manage.py export_hf_release hardware --repo eai6/beemonitor-2024 [--ref main]
+    python manage.py export_hf_release upload   --repo eai6/beemonitor-2024 \
+        --src nest.zip --dest training_data/nest_detector_yolo12m.zip
     python manage.py export_hf_release verify   --repo eai6/beemonitor-2024
     python manage.py export_hf_release all      --repo eai6/beemonitor-2024 --insect-job 123
 
@@ -45,7 +48,16 @@ NEEDS_RESTORE = {"GLACIER", "DEEP_ARCHIVE"}
 EGRESS_PER_GB = 0.09
 RETRIEVAL_PER_GB = {"GLACIER_IR": 0.03, "STANDARD_IA": 0.01}
 NEST_MODEL_KEY = "v1/nest_detection.pt"      # apps/training/model_classes.BUILTIN_NEST_KEY
-STEPS = ("check", "tables", "models", "training", "code", "videos", "verify", "all")
+STEPS = ("check", "tables", "models", "training", "code", "hardware", "upload", "videos", "verify", "all")
+# The unit's build files, from the code on GitHub (the image doesn't hold them).
+HARDWARE_FILES = {
+    "hardware/enclosure/enclosure_body.stl": "enclosure/enclosure_body.stl",
+    "hardware/enclosure/enclosure_lid.stl": "enclosure/enclosure_lid.stl",
+    "hardware/enclosure/enclosure_tripod_connector.stl": "enclosure/enclosure_tripod_connector.stl",
+    "hardware/enclosure/power_cable_connector.stl": "enclosure/power_cable_connector.stl",
+    "hardware/Bill_of_Parts.xlsx": "Bill_of_Parts.xlsx",
+    "docs/assets/BeeMonitor-Assembly-Manual.pdf": "BeeMonitor-Assembly-Manual.pdf",
+}
 
 
 def _s3():
@@ -71,7 +83,13 @@ class Command(BaseCommand):
                                  f"{INPUTS_PREFIX})")
         parser.add_argument("--work", default="/tmp/hf_release", help="local working folder")
         parser.add_argument("--insect-job", type=int, help="TrainingJob pk of the paper's YOLO26m")
-        parser.add_argument("--code-tag", default="v1.0-paper", help="GitHub release tag of the code")
+        parser.add_argument("--code-tag", default="paper-v1.0", help="GitHub release tag of the code. Not v*: "
+                                 "a v* tag publishes an edge bundle the field units update to")
+        parser.add_argument("--ref", default="", help="hardware: the git ref to take the files from "
+                                                      "(default: --code-tag)")
+        parser.add_argument("--src", default="", help="upload: a file in the models bucket's "
+                                                      f"{INPUTS_PREFIX} (prepared and checked by hand)")
+        parser.add_argument("--dest", default="", help="upload: its path in the dataset")
         parser.add_argument("--limit", type=int, default=0, help="videos: stop after this many site-days")
         parser.add_argument("--dry-run", action="store_true", help="videos: list what would be sent")
 
@@ -432,6 +450,49 @@ class Command(BaseCommand):
                                  commit_message=f"Source code at {tag}")
         self.say(f"{zpath.name}: {zpath.stat().st_size / 1e6:.0f} MB uploaded")
 
+    # ── hardware ─────────────────────────────────────────────────────────────
+
+    def step_hardware(self):
+        """The case's STL files, the bill of parts and the assembly manual."""
+        ref = self.opts["ref"] or self.opts["code_tag"]
+        out = self.build / "hardware_release" / "hardware"
+        shutil.rmtree(out.parent, ignore_errors=True)
+        for src, dest in HARDWARE_FILES.items():
+            url = f"https://raw.githubusercontent.com/eai6/BeeMonitor/{ref}/{src}"
+            path = out / dest
+            path.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                with urllib.request.urlopen(url, timeout=120) as r, open(path, "wb") as f:
+                    shutil.copyfileobj(r, f)
+            except Exception as e:
+                raise CommandError(f"could not fetch {url} ({e})")
+        (out / "README.md").write_text(rel.render((rel.HERE / "hardware.md").read_text(), REF=ref))
+        self.api().upload_folder(repo_id=self.opts["repo"], repo_type="dataset",
+                                 folder_path=str(out.parent),
+                                 commit_message=f"Hardware: case STL files, parts list, assembly manual ({ref})")
+        self.say(f"{len(HARDWARE_FILES)} hardware files from {ref} uploaded")
+
+    # ── upload ───────────────────────────────────────────────────────────────
+
+    def step_upload(self):
+        """One file prepared elsewhere (e.g. the nest model's Roboflow export,
+        anonymised by hand) from our private inputs folder onto the Hub."""
+        src, dest = self.opts["src"], self.opts["dest"]
+        if not src or not dest:
+            raise CommandError("pass --src <file in hf_release/inputs/> and --dest <path in the dataset>")
+        local = self.work / "upload" / Path(src).name
+        local.parent.mkdir(parents=True, exist_ok=True)
+        _s3().download_file(settings.AWS_S3_BUCKET_MODELS, INPUTS_PREFIX + src, str(local))
+        if local.suffix == ".zip":
+            terms = rel.forbidden_terms(self.release()[2].reviewers)
+            with zipfile.ZipFile(local) as z:
+                bad = [n for n in z.namelist() if rel.scan_text(n, terms)]
+            if bad:
+                raise CommandError(f"{len(bad)} file names in {src} name a person or a site, e.g. {bad[:3]}")
+        self.api().upload_file(path_or_fileobj=str(local), path_in_repo=dest, repo_id=self.opts["repo"],
+                               repo_type="dataset", commit_message=f"Add {dest}")
+        self.say(f"{dest}: {local.stat().st_size / 1e6:.1f} MB uploaded")
+
     # ── videos ───────────────────────────────────────────────────────────────
 
     def step_videos(self):
@@ -490,8 +551,11 @@ class Command(BaseCommand):
         self.say(f"{len(plan) - len(missing) - len(wrong):,} of {len(plan):,} clips on the Hub")
         for name in ("metadata.csv", "README.md", "REPRODUCE.md",
                      "models/insect_detector_yolo26m/best.pt", "models/nest_detector_yolo12m/nest_detection.pt",
-                     "training_data/insect_detector_yolo26m.zip"):
+                     "training_data/insect_detector_yolo26m.zip",
+                     "training_data/nest_detector_yolo12m.zip"):
             self.say(f"  {'ok' if name in there else 'MISSING'}: {name}")
+        if not any(p.startswith("hardware/enclosure/") for p in there):
+            self.say("  MISSING: hardware/ (run `hardware`)")
         if not any(p.startswith("code/") for p in there):
             self.say("  MISSING: code/ (run `code` after the GitHub release)")
         for c in missing[:20]:

@@ -27,7 +27,7 @@ scratchpad, not the repo.
 | Event classifier | Not archived (removed from the platform). |
 | BeeMachine, SAM 3 | Linked, not republished. |
 | Colab training sets | The user exports Roboflow `Osmia-cornifrons-Monitoring-22` (nest) as YOLO format, puts the zip in a local file, and it's added later. |
-| Code | A GitHub release `v1.0-paper` (GitHub makes the zip itself) **and** that zip in the Hugging Face repo under `code/`, so the one DOI covers it. No Zenodo. |
+| Code | A GitHub release `paper-v1.0` (GitHub makes the zip itself) **and** that zip in the Hugging Face repo under `code/`, so the one DOI covers it. No Zenodo. |
 | Running it | **Level 1 only for now:** a guide that reproduces the CV evaluation from the archived clips. Plus a doc page that says plainly how the platform is run and deployed. A local platform and self-deploy to AWS are later. |
 
 ## Research (2026-11-27)
@@ -121,7 +121,7 @@ models/insect_detector_yolo26m/   best.pt, args.yaml, results.csv, README.md
 models/nest_detector_yolo12m/     nest_detection.pt, README.md
 training_data/insect_detector_yolo26m.zip   images/, labels/, data.yaml (the job's split)
 training_data/nest_detector_yolo12m.zip     from Roboflow, when you hand it over
-code/BeeMonitor-v1.0-paper.zip   the GitHub release's source zip
+code/BeeMonitor-paper-v1.0.zip   the GitHub release's source zip
 REPRODUCE.md                 the CV-evaluation guide (level 1)
 ```
 
@@ -171,7 +171,7 @@ wants a clip removed to open a discussion.
 ### The code release
 
 1. A security pass (below) on the commit to release.
-2. Tag `v1.0-paper` on the commit the paper's numbers came from, and publish
+2. Tag `paper-v1.0` on the commit the paper's numbers came from, and publish
    a GitHub release. Its notes link the Hugging Face dataset.
 3. Download the release's source zip and add it under `code/` on the Hub
    before the DOI is generated.
@@ -259,7 +259,7 @@ Total about $160. PRO ($9/month) only if the free tier refuses.
 6. **Email Hugging Face** that a 1.26 TB public research dataset is coming.
    Make the repo public, then upload all videos; run `verify` until nothing
    is missing.
-7. **Release:** tag `v1.0-paper`, publish the GitHub release, and add its
+7. **Release:** tag `paper-v1.0`, publish the GitHub release, and add its
    zip under `code/`.
 8. **Generate the DOI** (it locks the repo), then put it in the paper,
    README, `CITATION.cff` and the dataset card.
@@ -344,7 +344,7 @@ Total about $160. PRO ($9/month) only if the free tier refuses.
 5. Run `tables`, `models --insect-job N`, `training --insect-job N`, and
    `videos --limit 1`. The repo is created public; look at it.
 6. Email Hugging Face, then run `videos` (about 15–20 h), then `verify`.
-7. Tag `v1.0-paper`, publish the GitHub release, then run `code`.
+7. Tag `paper-v1.0`, publish the GitHub release, then run `code`.
 8. Generate the DOI.
 
 ## What the user does before the first run
@@ -375,7 +375,7 @@ Total about $160. PRO ($9/month) only if the free tier refuses.
   estimated the cost at about $126.
 - **Left out:** 1 clip, which is linked from someone's own bucket.
 - **Still to do:**
-  - the `v1.0-paper` GitHub release, then `code`;
+  - the `paper-v1.0` GitHub release, then `code`;
   - the nest training zip (Roboflow -22 export, from the user);
   - optionally, a note on the 3 frames of job 10 edited after it started;
   - then the DOI, which locks the repo.

@@ -8,7 +8,7 @@ number the tubes (`reference` in the tables).
 | Architecture | YOLOv12m (Ultralytics 8.3.225) |
 | Classes | `hotel`, `nest` |
 | Trained | 2025-11-06, 150 epochs, on Google Colab |
-| Training data | Roboflow project `Osmia-cornifrons-Monitoring`, version 22 (`training_data/nest_detector_yolo12m.zip` when it is added) |
+| Training data | Roboflow project `Osmia-cornifrons-Monitoring`, version 22: 190 images (176 train, 11 validation, 3 test), resized to 640×640, with Roboflow's crop and rotation augmentation (`training_data/nest_detector_yolo12m.zip`, YOLO format) |
 | File | `nest_detection.pt` (the same file as `models/nest_detection.pt` in the code) |
 | Licence | AGPL-3.0 |
 
