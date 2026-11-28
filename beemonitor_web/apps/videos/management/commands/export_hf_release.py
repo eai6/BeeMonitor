@@ -50,13 +50,16 @@ RETRIEVAL_PER_GB = {"GLACIER_IR": 0.03, "STANDARD_IA": 0.01}
 NEST_MODEL_KEY = "v1/nest_detection.pt"      # apps/training/model_classes.BUILTIN_NEST_KEY
 STEPS = ("check", "tables", "models", "training", "code", "hardware", "upload", "videos", "verify", "all")
 # The unit's build files, from the code on GitHub (the image doesn't hold them).
+# The 2024 unit (the paper's) and the current one share the case and camera;
+# they differ in the energy module. The bill of parts is the 2024 unit's, the
+# manual the current one's.
 HARDWARE_FILES = {
+    "hardware/Bill_of_Parts.xlsx": "2024_paper_unit/Bill_of_Parts.xlsx",
+    "docs/assets/BeeMonitor-Assembly-Manual.pdf": "current_unit/BeeMonitor-Assembly-Manual.pdf",
     "hardware/enclosure/enclosure_body.stl": "enclosure/enclosure_body.stl",
     "hardware/enclosure/enclosure_lid.stl": "enclosure/enclosure_lid.stl",
     "hardware/enclosure/enclosure_tripod_connector.stl": "enclosure/enclosure_tripod_connector.stl",
     "hardware/enclosure/power_cable_connector.stl": "enclosure/power_cable_connector.stl",
-    "hardware/Bill_of_Parts.xlsx": "Bill_of_Parts.xlsx",
-    "docs/assets/BeeMonitor-Assembly-Manual.pdf": "BeeMonitor-Assembly-Manual.pdf",
 }
 
 
@@ -467,9 +470,11 @@ class Command(BaseCommand):
             except Exception as e:
                 raise CommandError(f"could not fetch {url} ({e})")
         (out / "README.md").write_text(rel.render((rel.HERE / "hardware.md").read_text(), REF=ref))
+        # delete_patterns: files under hardware/ that are no longer in the set
+        # (an earlier layout) go in the same commit.
         self.api().upload_folder(repo_id=self.opts["repo"], repo_type="dataset",
-                                 folder_path=str(out.parent),
-                                 commit_message=f"Hardware: case STL files, parts list, assembly manual ({ref})")
+                                 folder_path=str(out.parent), delete_patterns=["hardware/**"],
+                                 commit_message=f"Hardware: case files, the 2024 unit's parts list, the current unit's manual ({ref})")
         self.say(f"{len(HARDWARE_FILES)} hardware files from {ref} uploaded")
 
     # ── upload ───────────────────────────────────────────────────────────────
