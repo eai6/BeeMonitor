@@ -37,6 +37,14 @@ class AnonymiseTests(SimpleTestCase):
         self.assertEqual(anon.reviewer("a"), "reviewer_1")
 
 
+    def test_a_jobs_record_is_renamed_keys_and_all(self):
+        record = {"left_out_days": {"mendels": ["2024-05-08"], "natalies": []},
+                  "training_clips": ["natalies_2024-05-09_10_00_00"], "frames": 3}
+        self.assertEqual(rel.rename_sites(record),
+                         {"left_out_days": {"Site 1": ["2024-05-08"], "Site 2": []},
+                          "training_clips": ["site_2_2024-05-09_10_00_00"], "frames": 3})
+
+
 class MetadataTests(SimpleTestCase):
     def test_only_the_two_sites_and_the_cv_flag(self):
         files = [_clip("mendels_2024-05-08_15_57_03", "mendels", 1),

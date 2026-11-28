@@ -269,8 +269,7 @@ class Command(BaseCommand):
         em = m.get("epoch_metrics") or []
         if em:
             rel.write_csv(insect / "results.csv", em, rel.fields_of(em))
-        dataset = dict(m.get("dataset") or {})
-        dataset["training_clips"] = [rel.Anonymiser.title(t) for t in dataset.get("training_clips", [])]
+        dataset = rel.rename_sites(dict(m.get("dataset") or {}))
         training = {
             "base_model": job.base_model, "epochs": job.epochs, "image_size": job.image_size,
             "batch_size": job.batch_size, "val_percent": job.val_percent,

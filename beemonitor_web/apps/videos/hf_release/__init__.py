@@ -109,6 +109,18 @@ class Anonymiser:
         return out
 
 
+def rename_sites(obj):
+    """Sites and clip titles renamed anywhere in a JSON-like value, keys too:
+    a training job's record keys its held-out days by site (``mendels``)."""
+    if isinstance(obj, dict):
+        return {rename_sites(k): rename_sites(v) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [rename_sites(v) for v in obj]
+    if isinstance(obj, str):
+        return SITES.get(obj) or Anonymiser.title(obj)
+    return obj
+
+
 def site_folder(site: str) -> str:
     """``Site 1`` -> ``site_1``."""
     return site.lower().replace(" ", "_")
