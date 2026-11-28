@@ -344,15 +344,20 @@ def _save_val_predictions(best: Path, ds_dir: Path, model_key: str) -> list[str]
     from ultralytics import YOLO
 
     val_dir = ds_dir / "images" / "val"
+    frames = sorted(val_dir.glob("*.jpg"))
+    if not frames:
+        return []
+    # Only the frames that are shown, one at a time: predicting the whole val
+    # set kept every result (full-size image included) in RAM, and 2,173
+    # frames ran the 16 GB instance out of memory (job 11, 2026-11-28).
     model = YOLO(str(best))
-    model.predict(
-        source=str(val_dir), save=True, conf=0.25,
+    for _ in model.predict(
+        source=[str(f) for f in frames[:_VAL_PRED_CAP]], stream=True, save=True, conf=0.25,
         project=str(WORK), name="val_preds", exist_ok=True, verbose=False,
-    )
-    rendered = sorted((WORK / "val_preds").glob("*.jpg"))
-    if len(rendered) > _VAL_PRED_CAP:
-        log(f"val predictions: uploading {_VAL_PRED_CAP} of {len(rendered)} rendered frames")
-        rendered = rendered[:_VAL_PRED_CAP]
+    ):
+        pass
+    rendered = sorted((WORK / "val_preds").glob("*.jpg"))[:_VAL_PRED_CAP]
+    log(f"val predictions: {len(rendered)} of {len(frames)} val frames rendered")
     # Derived from model_key (custom/<user>/<job>/best.pt) so the previews can
     # never drift away from the weights they describe.
     prefix = model_key.rsplit("/", 1)[0] + "/val_preds"
@@ -363,6 +368,21 @@ def _save_val_predictions(best: Path, ds_dir: Path, model_key: str) -> list[str]
         keys.append(key)
     log(f"uploaded {len(keys)} val prediction images")
     return keys
+
+
+def _write_partial_result(result_key, model_key, out, n_train, n_val, n_test, t0) -> None:
+    """A completed result as soon as the weights are saved, overwritten by the
+    full one at the end. If the steps after it crash, the web app still finds
+    the model and its validation metrics instead of only a failure."""
+    _s3.put_object(
+        Bucket=OUTPUT_BUCKET, Key=result_key, ContentType="application/json",
+        Body=json.dumps({
+            "status": "completed", "storage_key": model_key, "metrics": out["metrics"],
+            "epochs_completed": out["epochs"], "epoch_metrics": out["epoch_metrics"],
+            "best_epoch": out["best_epoch"], "train_count": n_train, "val_count": n_val,
+            "test_count": n_test, "execution_seconds": round(time.time() - t0, 1),
+        }).encode("utf-8"),
+    )
 
 
 def _export_onnx(best: Path, model_key: str) -> None:
@@ -399,6 +419,20 @@ def main() -> int:
         data_yaml, n_train, n_val, n_test = _build_dataset(manifest, ds_dir)
         out = _train(manifest, data_yaml)
 
+        # The weights first: SageMaker artifact (model.tar.gz) + an explicit
+        # copy to the models bucket so the inference ModelManager can load it
+        # by key. Everything after this is extra, so a crash there (job 11 ran
+        # out of memory rendering previews) no longer throws the model away.
+        import shutil
+        shutil.copy(str(out["best"]), str(MODEL_DIR / "best.pt"))
+        _s3.upload_file(str(out["best"]), MODELS_BUCKET, model_key)
+        log(f"uploaded best.pt -> s3://{MODELS_BUCKET}/{model_key}")
+        _write_partial_result(result_key, model_key, out, n_train, n_val, n_test, t0)
+        try:
+            _export_onnx(out["best"], model_key)
+        except Exception as e:  # noqa: BLE001 - the model is usable without it
+            log(f"ONNX export failed (non-fatal; scripts/export_onnx.py can redo it): {e}")
+
         test_metrics = None
         if n_test:
             try:
@@ -413,17 +447,6 @@ def main() -> int:
             val_pred_keys = _save_val_predictions(out["best"], ds_dir, model_key)
         except Exception as e:  # noqa: BLE001 - never fail the job over previews
             log(f"val prediction rendering failed (non-fatal): {e}")
-
-        # SageMaker artifact (model.tar.gz) + an explicit copy to the models
-        # bucket so the inference ModelManager can load it by key.
-        import shutil
-        shutil.copy(str(out["best"]), str(MODEL_DIR / "best.pt"))
-        _s3.upload_file(str(out["best"]), MODELS_BUCKET, model_key)
-        log(f"uploaded best.pt -> s3://{MODELS_BUCKET}/{model_key}")
-        try:
-            _export_onnx(out["best"], model_key)
-        except Exception as e:  # noqa: BLE001 - the model is usable without it
-            log(f"ONNX export failed (non-fatal; scripts/export_onnx.py can redo it): {e}")
 
         result = {
             "status": "completed",

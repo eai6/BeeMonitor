@@ -645,19 +645,13 @@ def poll_training_jobs(user=None) -> dict:
                 TrainingJob.objects.filter(pk=job.pk).update(status=new_status)
             continue
 
-        if st in ("Failed", "Stopped", "Stopping"):
-            TrainingJob.objects.filter(pk=job.pk).update(
-                status=TrainingJob.Status.FAILED,
-                error_message=d.get("FailureReason", f"training {st.lower()}")[:1000],
-                completed_at=timezone.now(),
-            )
-            completed += 1
+        if st not in ("Completed", "Failed", "Stopped", "Stopping"):
             continue
 
-        if st != "Completed":
-            continue
-
-        # Completed — read the result.json the container wrote to the output bucket.
+        # Read the result.json the container wrote to the output bucket. The
+        # trainer writes a completed one as soon as best.pt is saved, so a job
+        # SageMaker reports as failed after that (a crash in the extras, like
+        # job 11's out-of-memory previews) still yields its model.
         result = {}
         try:
             body = s3.get_object(
@@ -667,6 +661,16 @@ def poll_training_jobs(user=None) -> dict:
             result = json.loads(body)
         except Exception as e:
             logger.warning("[poll] job=%s no result.json yet: %s", job.pk, e)
+
+        saved = result.get("status") == "completed" and bool(result.get("storage_key"))
+        if st != "Completed" and not saved:
+            TrainingJob.objects.filter(pk=job.pk).update(
+                status=TrainingJob.Status.FAILED,
+                error_message=d.get("FailureReason", f"training {st.lower()}")[:1000],
+                completed_at=timezone.now(),
+            )
+            completed += 1
+            continue
 
         if result.get("status") == "failed":
             TrainingJob.objects.filter(pk=job.pk).update(
@@ -692,6 +696,10 @@ def poll_training_jobs(user=None) -> dict:
             completed_at=timezone.now(),
             execution_seconds=exec_secs,
             metrics=metrics,
+            # Saved, then a later step failed: say so on the job page.
+            error_message=("" if st == "Completed" else
+                           f"The model was saved; a step after it failed: "
+                           f"{d.get('FailureReason', st)}"[:1000]),
         )
 
         if storage_key:

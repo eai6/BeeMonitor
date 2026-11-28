@@ -365,3 +365,17 @@ Total about $160. PRO ($9/month) only if the free tier refuses.
    Tokens → Create new token → "Write". Name it `beemonitor-archive`. Store
    it without pasting it into chat:
    `read -s T; aws secretsmanager put-secret-value --secret-id beemonitor-dev/hf-token --secret-string "$T" --profile ecomorph; unset T`
+
+## Status (2026-11-28)
+
+- **Published:** `eai6/beemonitor-2024` is public. `verify` passes: all 6,304
+  clips (1,263 GB) are there at the right size, plus the card,
+  `REPRODUCE.md`, the tables, both models and the YOLO26m training zip.
+- **Transfer:** 98 site-days ran 03:37–08:53 UTC with no errors; check
+  estimated the cost at about $126.
+- **Left out:** 1 clip, which is linked from someone's own bucket.
+- **Still to do:**
+  - the `v1.0-paper` GitHub release, then `code`;
+  - the nest training zip (Roboflow -22 export, from the user);
+  - optionally, a note on the 3 frames of job 10 edited after it started;
+  - then the DOI, which locks the repo.

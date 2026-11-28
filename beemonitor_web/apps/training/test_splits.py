@@ -88,3 +88,49 @@ class RecordAndFormTests(TestCase):
         form = form(test_percent=30)
         self.assertFalse(form.is_valid())
         self.assertIn("test_percent", form.errors)
+
+
+class LateFailureTests(TestCase):
+    """SageMaker can fail a job after its weights were saved (job 11 ran out
+    of memory rendering previews); the model must not be thrown away."""
+
+    def setUp(self):
+        self.user = get_user_model().objects.create_user("p", email="p@x.org")
+        self.project = AnnotationProject.objects.create(user=self.user, name="p", classes=["insect"])
+        self.job = TrainingJob.objects.create(
+            user=self.user, project=self.project, name="j", base_model="yolo26m",
+            status=TrainingJob.Status.TRAINING, modal_call_id="bm-train-x")
+
+    def poll(self, result):
+        import io
+        import json
+        from unittest import mock
+
+        from apps.training.views import poll_training_jobs
+
+        sm, s3 = mock.MagicMock(), mock.MagicMock()
+        sm.describe_training_job.return_value = {
+            "TrainingJobStatus": "Failed", "FailureReason": "ClientError: more memory"}
+        if result is None:
+            s3.get_object.side_effect = Exception("NoSuchKey")
+        else:
+            s3.get_object.return_value = {"Body": io.BytesIO(json.dumps(result).encode())}
+        with mock.patch("apps.training.views._boto3", side_effect=lambda n: sm if n == "sagemaker" else s3):
+            poll_training_jobs()
+        self.job.refresh_from_db()
+
+    def test_a_saved_model_survives_a_later_crash(self):
+        from apps.training.models import CustomModel
+
+        self.poll({"status": "completed", "storage_key": "custom/1/9/best.pt",
+                   "metrics": {"mAP50": 0.86}, "train_count": 8, "val_count": 2, "test_count": 1})
+        self.assertEqual(self.job.status, TrainingJob.Status.COMPLETED)
+        self.assertIn("model was saved", self.job.error_message)
+        self.assertEqual(self.job.metrics["test_count"], 1)
+        self.assertTrue(CustomModel.objects.filter(training_job=self.job,
+                                                   storage_key="custom/1/9/best.pt").exists())
+
+    def test_a_crash_before_the_model_is_a_failure(self):
+        self.poll(None)
+        self.assertEqual(self.job.status, TrainingJob.Status.FAILED)
+        self.assertIn("more memory", self.job.error_message)
