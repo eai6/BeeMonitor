@@ -1074,6 +1074,112 @@ if deploy_service:
     )
     pulumi.export("recount_function", recount_function.name)
 
+    # -----------------------------------------------------------------------
+    # The paper archive (memory/85): a one-off ECS task on the web's image
+    # that runs `manage.py export_hf_release` next to the clips, so 1.26 TB
+    # goes S3 -> Hugging Face without passing through a laptop. Nothing runs
+    # until someone starts the task (the exported command); off by default:
+    #   pulumi config set hf-export true && pulumi up
+    # The Hub token is set by hand, never in source or Pulumi state:
+    #   aws secretsmanager put-secret-value --secret-id beemonitor-dev/hf-token --secret-string hf_...
+    # -----------------------------------------------------------------------
+    if config.get_bool("hf-export"):
+        hf_token_secret = _secret(
+            "hf-token", "hf-token",
+            "Hugging Face write token for the paper archive (export_hf_release)",
+        )
+        jobs_cluster = aws.ecs.Cluster("jobs-cluster", name=f"{prefix}-jobs")
+        hf_logs = aws.cloudwatch.LogGroup(
+            "hf-export-logs", name=f"/ecs/{prefix}-hf-export", retention_in_days=30)
+
+        _ecs_trust = json.dumps({
+            "Version": "2012-10-17",
+            "Statement": [{"Effect": "Allow", "Principal": {"Service": "ecs-tasks.amazonaws.com"},
+                           "Action": "sts:AssumeRole"}],
+        })
+        # Execution role: pull the image, write logs, hand the secrets to the container.
+        hf_exec_role = aws.iam.Role("hf-export-exec-role", name=f"{prefix}-hf-export-exec",
+                                    assume_role_policy=_ecs_trust)
+        aws.iam.RolePolicyAttachment(
+            "hf-export-exec-policy", role=hf_exec_role.name,
+            policy_arn="arn:aws:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy")
+        aws.iam.RolePolicy(
+            "hf-export-exec-secrets", role=hf_exec_role.id, name="secrets-read",
+            policy=pulumi.Output.all(
+                django_secret_key.arn, db_password_secret.arn, api_key_pepper.arn,
+                credential_key_secret.arn, hf_token_secret.arn,
+            ).apply(lambda arns: json.dumps({
+                "Version": "2012-10-17",
+                "Statement": [{"Effect": "Allow", "Action": ["secretsmanager:GetSecretValue"],
+                               "Resource": list(arns)}],
+            })))
+        # Task role: read the clips, frames and models; write only its own
+        # private notes (reviewer key, check report) under hf_release/.
+        hf_task_role = aws.iam.Role("hf-export-task-role", name=f"{prefix}-hf-export-task",
+                                    assume_role_policy=_ecs_trust)
+        aws.iam.RolePolicy(
+            "hf-export-task-s3", role=hf_task_role.id, name="s3-read-and-notes",
+            policy=pulumi.Output.all(
+                raw_videos_bucket.arn, processed_bucket.arn, models_bucket.arn,
+            ).apply(lambda arns: json.dumps({
+                "Version": "2012-10-17",
+                "Statement": [
+                    {"Sid": "ReadClipsFramesModels", "Effect": "Allow",
+                     "Action": ["s3:GetObject", "s3:ListBucket", "s3:GetObjectAttributes"],
+                     "Resource": [*arns, *(f"{a}/*" for a in arns)]},
+                    {"Sid": "WritePrivateNotes", "Effect": "Allow", "Action": ["s3:PutObject"],
+                     "Resource": f"{arns[2]}/hf_release/*"},
+                ],
+            })))
+
+        hf_container = pulumi.Output.all(
+            image_uri, env_vars, runtime_secrets, hf_token_secret.arn, hf_logs.name,
+        ).apply(lambda a: json.dumps([{
+            "name": "export",
+            "image": a[0],
+            "essential": True,
+            "workingDirectory": "/app/beemonitor_web",
+            "command": ["python", "manage.py", "export_hf_release", "check",
+                        "--repo", "eai6/beemonitor-2024"],
+            "environment": [{"name": k, "value": v} for k, v in {
+                **a[1], "BEEMONITOR_RECONCILE_DISABLED": "1",
+                "HF_HUB_DISABLE_PROGRESS_BARS": "1"}.items()],
+            "secrets": [{"name": k, "valueFrom": v} for k, v in {
+                **{k: v for k, v in a[2].items() if k != "ANTHROPIC_API_KEY"},
+                "HF_TOKEN": a[3]}.items()],
+            "logConfiguration": {"logDriver": "awslogs", "options": {
+                "awslogs-group": a[4], "awslogs-region": region,
+                "awslogs-stream-prefix": "export"}},
+        }]))
+        hf_task = aws.ecs.TaskDefinition(
+            "hf-export-task",
+            family=f"{prefix}-hf-export",
+            requires_compatibilities=["FARGATE"],
+            network_mode="awsvpc",
+            cpu="2048",
+            memory="8192",
+            # A site-day of clips is at most ~45 GB on disk at once.
+            ephemeral_storage=aws.ecs.TaskDefinitionEphemeralStorageArgs(size_in_gib=200),
+            runtime_platform=aws.ecs.TaskDefinitionRuntimePlatformArgs(
+                operating_system_family="LINUX", cpu_architecture="X86_64"),
+            execution_role_arn=hf_exec_role.arn,
+            task_role_arn=hf_task_role.arn,
+            container_definitions=hf_container,
+        )
+        # The public subnet with a public IP: the upload goes straight out of
+        # the internet gateway instead of through the NAT (which would add
+        # ~$0.045/GB). The App Runner group lets it reach RDS and the endpoints.
+        pulumi.export("hf_export_run_task", pulumi.Output.all(
+            jobs_cluster.name, hf_task.family, public_subnet.id, app_runner_sg.id,
+        ).apply(lambda a: (
+            f"aws ecs run-task --cluster {a[0]} --task-definition {a[1]} --launch-type FARGATE "
+            f"--network-configuration 'awsvpcConfiguration={{subnets=[{a[2]}],"
+            f"securityGroups=[{a[3]}],assignPublicIp=ENABLED}}' "
+            "--overrides '{\"containerOverrides\":[{\"name\":\"export\",\"command\":"
+            "[\"python\",\"manage.py\",\"export_hf_release\",\"<step>\",\"--repo\",\"eai6/beemonitor-2024\"]}]}'"
+        )))
+        pulumi.export("hf_export_logs", hf_logs.name)
+
 
 # ---------------------------------------------------------------------------
 # Outputs — surfaced for CI workflows + the Phase 2b stack

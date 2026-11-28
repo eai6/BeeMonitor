@@ -32,3 +32,6 @@ pillow>=10.0            # numbered-box overlays for LLM annotation review
 # frame out of a video to review/annotate. headless = no GUI/X libs.
 opencv-python-headless>=4.8
 python-dotenv>=1.0
+# Publishing the paper archive to Hugging Face (manage.py export_hf_release,
+# memory/85). Small: the Hub client and its transfer library.
+huggingface_hub>=1.0,<2      # the 1.x API the command was written against
