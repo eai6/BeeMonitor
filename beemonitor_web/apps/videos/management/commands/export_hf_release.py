@@ -321,6 +321,11 @@ class Command(BaseCommand):
         recorded = dict((job.metrics or {}).get("dataset") or {})
         classes, video_annotations = _build_training_payload(job)
         frames = [(va["video_blob_path"], fr) for va in video_annotations for fr in va["frames"]]
+        # A job trained by clip recorded which clip went to which split; an
+        # older one (job 10) split by file name, which yolo_split repeats.
+        by_title = {t: sp for sp, titles in (recorded.get("splits") or {}).items() for t in titles}
+        split_of = {fr["filename"]: by_title[va.get("video_title")] for va in video_annotations
+                    for fr in va["frames"] if va.get("video_title") in by_title}
         later = Annotation.objects.filter(project=job.project, updated_at__gt=job.created_at)
         self.say(f"{len(frames):,} frames from {len(video_annotations):,} clips now; the job "
                  f"recorded {recorded.get('frames', '?')} frames from {recorded.get('videos', '?')} clips")
@@ -333,16 +338,19 @@ class Command(BaseCommand):
 
         root = self.build / "training" / "insect_detector_yolo26m"
         shutil.rmtree(root.parent, ignore_errors=True)
-        for split in ("train", "val"):
+        if split_of and len(split_of) != len(frames):
+            raise CommandError("the job's recorded split doesn't cover every frame")
+        splits = ("train", "val", "test") if "test" in split_of.values() else ("train", "val")
+        for split in splits:
             (root / "images" / split).mkdir(parents=True)
             (root / "labels" / split).mkdir(parents=True)
-        val = rel.yolo_split([fr["filename"] for _, fr in frames], job.val_percent)
+        val = set() if split_of else rel.yolo_split([fr["filename"] for _, fr in frames], job.val_percent)
         s3 = _s3()
         raw, processed = settings.AWS_S3_BUCKET_RAW_VIDEOS, settings.AWS_S3_BUCKET_PROCESSED
         missing, by_video, n = [], {}, Counter()
 
         def place(fr, write):
-            split = "val" if fr["filename"] in val else "train"
+            split = split_of.get(fr["filename"]) or ("val" if fr["filename"] in val else "train")
             stem = rel.Anonymiser.title(Path(fr["filename"]).stem)
             write(root / "images" / split / f"{stem}.jpg")
             (root / "labels" / split / f"{stem}.txt").write_text(fr["label"] or "")
@@ -385,10 +393,11 @@ class Command(BaseCommand):
                                "restore their clips and run again")
 
         names = "\n".join(f"  {i}: {c}" for i, c in enumerate(classes))
-        (root / "data.yaml").write_text(f"path: .\ntrain: images/train\nval: images/val\n"
-                                        f"nc: {len(classes)}\nnames:\n{names}\n")
+        (root / "data.yaml").write_text("path: .\ntrain: images/train\nval: images/val\n"
+                                        + ("test: images/test\n" if "test" in splits else "")
+                                        + f"nc: {len(classes)}\nnames:\n{names}\n")
         self.refuse_names(root, self.release()[2])
-        self.say(f"  train {n['train']:,}, val {n['val']:,} (the job recorded "
+        self.say(f"  train {n['train']:,}, val {n['val']:,}, test {n['test']:,} (the job recorded "
                  f"{(job.metrics or {}).get('train_count')} / {(job.metrics or {}).get('val_count')})")
 
         out = self.build / "training_release" / "training_data"

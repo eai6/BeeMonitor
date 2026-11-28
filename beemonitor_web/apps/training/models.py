@@ -68,6 +68,11 @@ class TrainingJob(models.Model):
         default=20,
         help_text="Percent of frames held out for validation (the metrics set).",
     )
+    test_percent = models.IntegerField(
+        default=10,
+        help_text="Percent of frames held out as a test set, by clip (apps/training/splits.py): "
+                  "never trained on, scored once with best.pt after training.",
+    )
     hyperparams = models.JSONField(
         default=dict, blank=True,
         help_text="Advanced Ultralytics settings that were set (hyperparams.py); "

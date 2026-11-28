@@ -59,16 +59,37 @@ def test_saved_frames_are_used_and_only_the_rest_are_cut_from_video(train):
          "frames": [{"frame_number": 3, "filename": "b_f000003.jpg", "label": "0 0.4 0.4 0.1 0.1"},
                     {"frame_number": 7, "filename": "b_f000007.jpg", "label": ""}]},
     ]}
-    data_yaml, n_train, n_val = mod._build_dataset(manifest, tmp / "ds")
+    data_yaml, n_train, n_val, n_test = mod._build_dataset(manifest, tmp / "ds")
 
     assert ("raw", "1/saved_only.mp4") not in downloads        # its frame was saved
     assert ("processed", "frames/a_0001.jpg") in downloads
     assert ("raw", "1/clip.mp4") in downloads
-    assert (n_train, n_val) == (3, 3)                            # tiny: val reuses train
+    assert (n_train, n_val, n_test) == (3, 3, 0)                 # tiny: val reuses train
     images = sorted({p.name for p in (tmp / "ds" / "images" / "train").glob("*.jpg")})
     assert images == ["a_f000001.jpg", "b_f000003.jpg", "b_f000007.jpg"]
     assert not list((tmp / "work" / "videos").iterdir())        # the video was deleted
     assert data_yaml.exists()
+
+
+def test_each_clip_goes_to_the_split_the_web_dealt_it(train):
+    mod, s3, tmp = train
+    ok, jpg = cv2.imencode(".jpg", np.zeros((48, 64, 3), np.uint8))
+    clips = []
+    for c, split in (("a", "train"), ("b", "val"), ("c", "test")):
+        frames = []
+        for f in (1, 2):
+            s3.put_object(Bucket="processed", Key=f"frames/{c}{f}.jpg", Body=jpg.tobytes())
+            frames.append({"frame_number": f, "filename": f"{c}_f00000{f}.jpg", "label": "",
+                           "image_key": f"frames/{c}{f}.jpg"})
+        clips.append({"video_blob_path": f"1/{c}.mp4", "split": split, "frames": frames})
+    manifest = {"classes": ["insect"], "val_percent": 20, "video_annotations": clips}
+    data_yaml, n_train, n_val, n_test = mod._build_dataset(manifest, tmp / "ds")
+
+    assert (n_train, n_val, n_test) == (2, 2, 2)
+    for c, split in (("a", "train"), ("b", "val"), ("c", "test")):
+        assert sorted(p.name for p in (tmp / "ds" / "images" / split).glob("*.jpg")) == \
+            [f"{c}_f000001.jpg", f"{c}_f000002.jpg"]
+    assert "test: images/test" in data_yaml.read_text()
 
 
 def test_only_known_hyperparameters_reach_yolo(train):

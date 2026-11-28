@@ -32,7 +32,7 @@ class TrainingCreateForm(forms.ModelForm):
         model = TrainingJob
         fields = ["project", "name", "base_model", "frame_filter",
                   "frames_with_class",
-                  "epochs", "image_size", "batch_size", "val_percent"]
+                  "epochs", "image_size", "batch_size", "val_percent", "test_percent"]
         widgets = {
             "name": forms.TextInput(attrs={
                 "class": "w-full border border-gray-300 rounded px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-amber-500 focus:border-amber-500",
@@ -65,6 +65,11 @@ class TrainingCreateForm(forms.ModelForm):
                 "min": 5,
                 "max": 50,
             }),
+            "test_percent": forms.NumberInput(attrs={
+                "class": "w-full border border-gray-300 rounded px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-amber-500 focus:border-amber-500",
+                "min": 0,
+                "max": 40,
+            }),
         }
 
     # No GPU choice: every training job runs on the A10G (ml.g5.xlarge), the
@@ -72,6 +77,8 @@ class TrainingCreateForm(forms.ModelForm):
 
     def __init__(self, *args, user=None, **kwargs):
         super().__init__(*args, **kwargs)
+        # Blank = the default 10% (clean_test_percent); 0 = no test set.
+        self.fields["test_percent"].required = False
         if user:
             # Shared projects can be trained on: reading the dataset is a
             # viewer capability, and the training run spends the trainer's own
@@ -150,9 +157,19 @@ class TrainingCreateForm(forms.ModelForm):
             raise forms.ValidationError("Validation split must be between 5% and 50%.")
         return v
 
+    def clean_test_percent(self):
+        v = self.cleaned_data.get("test_percent")
+        if v is None:
+            return 10
+        if not 0 <= v <= 40:
+            raise forms.ValidationError("Test split must be between 0% and 40%.")
+        return v
+
     def clean(self):
         cleaned = super().clean()
         self._clean_hyperparams(cleaned)
+        if (cleaned.get("val_percent") or 0) + (cleaned.get("test_percent") or 0) > 60:
+            self.add_error("test_percent", "Validation and test together can hold at most 60% of the frames.")
 
         # Class subset — checkboxes named "class_subset" (dynamic per project,
         # so validated here rather than as a ChoiceField). Empty stored subset

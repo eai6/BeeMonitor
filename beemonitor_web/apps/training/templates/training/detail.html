@@ -35,7 +35,7 @@
       {% endif %}
       <div class="flex justify-between">
         <dt class="text-sm text-gray-600">Dataset Split</dt>
-        <dd class="text-sm font-medium text-gray-900">{% if job.metrics.train_count %}{{ job.metrics.train_count }} train / {{ job.metrics.val_count }} val ({% endif %}{{ job.val_percent }}% val{% if job.metrics.train_count %}){% endif %}</dd>
+        <dd class="text-sm font-medium text-gray-900 text-right">{% if job.metrics.train_count %}{{ job.metrics.train_count }} train / {{ job.metrics.val_count }} val{% if job.metrics.test_count %} / {{ job.metrics.test_count }} test{% endif %} ({% endif %}{{ job.val_percent }}% val{% if job.test_percent %} · {{ job.test_percent }}% test{% endif %}{% if job.metrics.train_count %}){% endif %}{% with c=job.metrics.dataset.split_clips %}{% if c %}<span class="block text-xs text-gray-500 font-normal">by clip: {{ c.train }} train · {{ c.val }} val · {{ c.test }} test clips</span>{% endif %}{% endwith %}</dd>
       </div>
       <div class="flex justify-between">
         <dt class="text-sm text-gray-600">Epochs</dt>
@@ -131,6 +131,16 @@
       <p class="text-xs text-gray-500 mt-1">Best Epoch</p>
     </div>
   </div>
+  {% with t=job.metrics.test_metrics %}{% if t %}
+  <h3 class="text-sm font-medium text-gray-500 uppercase mt-6 mb-1">Test set</h3>
+  <p class="text-xs text-gray-500 mb-4">The kept model on the {{ job.metrics.test_count }} test frames ({{ job.metrics.dataset.split_clips.test }} clips), which training never saw.</p>
+  <div class="grid grid-cols-2 md:grid-cols-4 gap-4">
+    <div class="text-center p-3 bg-gray-50 rounded"><p class="text-2xl font-bold text-gray-900">{{ t.mAP50|floatformat:3 }}</p><p class="text-xs text-gray-500 mt-1">mAP50</p></div>
+    <div class="text-center p-3 bg-gray-50 rounded"><p class="text-2xl font-bold text-gray-900">{{ t.mAP50_95|floatformat:3 }}</p><p class="text-xs text-gray-500 mt-1">mAP50-95</p></div>
+    <div class="text-center p-3 bg-gray-50 rounded"><p class="text-2xl font-bold text-gray-900">{{ t.precision|floatformat:3 }}</p><p class="text-xs text-gray-500 mt-1">Precision</p></div>
+    <div class="text-center p-3 bg-gray-50 rounded"><p class="text-2xl font-bold text-gray-900">{{ t.recall|floatformat:3 }}</p><p class="text-xs text-gray-500 mt-1">Recall</p></div>
+  </div>
+  {% endif %}{% endwith %}
 </div>
 {% endif %}
 

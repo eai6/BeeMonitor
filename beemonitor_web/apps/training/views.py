@@ -228,6 +228,7 @@ def _build_training_payload(job: TrainingJob) -> tuple[list, list[dict]]:
         if vid_pk not in video_groups:
             video_groups[vid_pk] = {
                 "video_blob_path": ann.video.storage_key,
+                "video_title": ann.video.title,
                 "frames": [],
             }
             training_clips.append(ann.video.title)
@@ -292,6 +293,25 @@ def _build_training_payload(job: TrainingJob) -> tuple[list, list[dict]]:
     return classes, video_annotations
 
 
+def _record_splits(job: TrainingJob, video_annotations: list[dict]) -> None:
+    """Deal the clips into train / val / test (apps/training/splits.py) and
+    keep which clip went where on the job, for its page and for a methods
+    section (and so the split can be published with the model)."""
+    from .splits import SPLITS, assign_splits
+
+    counts = assign_splits(video_annotations, job.val_percent, job.test_percent, seed=job.pk)
+    dataset = dict((job.metrics or {}).get("dataset") or {})
+    dataset["split_by"] = "clip"
+    dataset["split_frames"] = counts["frames"]
+    dataset["split_clips"] = counts["clips"]
+    dataset["splits"] = {s: [va.get("video_title", "") for va in video_annotations
+                             if va.get("split") == s] for s in SPLITS}
+    job.metrics = {**(job.metrics or {}), "dataset": dataset}
+    job.save(update_fields=["metrics"])
+    logger.info("[train:%s] split by clip: frames %s, clips %s",
+                job.pk, counts["frames"], counts["clips"])
+
+
 def _spawn_training_job(job_pk: int) -> None:
     """Create a SageMaker training job for this TrainingJob (background thread).
 
@@ -318,6 +338,7 @@ def _spawn_training_job(job_pk: int) -> None:
 
     try:
         classes, video_annotations = _build_training_payload(job)
+        _record_splits(job, video_annotations)
         model_key = f"custom/{job.user_id}/{job.pk}/best.pt"
         result_key = f"training/{job.pk}/result.json"
         manifest = {
@@ -329,6 +350,7 @@ def _spawn_training_job(job_pk: int) -> None:
             "imgsz": job.image_size,
             "batch_size": job.batch_size,
             "val_percent": job.val_percent,
+            "test_percent": job.test_percent,
             "hyperparams": job.hyperparams or {},
             "classes": classes,
             "video_annotations": video_annotations,
@@ -658,8 +680,8 @@ def poll_training_jobs(user=None) -> dict:
         # Merge onto the existing metrics so the pre-training "dataset" summary
         # (frame/class filtering) is preserved alongside the trained metrics.
         metrics = {**(job.metrics or {}), **(result.get("metrics", {}) or {})}
-        for extra in ("train_count", "val_count", "val_predictions",
-                      "epoch_metrics", "best_epoch"):
+        for extra in ("train_count", "val_count", "test_count", "test_metrics",
+                      "val_predictions", "epoch_metrics", "best_epoch"):
             if result.get(extra) is not None:
                 metrics[extra] = result[extra]
         storage_key = result.get("storage_key", "")
@@ -845,7 +867,8 @@ def _training_snapshot(job):
         # How it was trained, so a shared model can be reproduced.
         "settings": {"base_model": job.base_model, "epochs": job.epochs,
                      "image_size": job.image_size, "batch_size": job.batch_size,
-                     "val_percent": job.val_percent, **(job.hyperparams or {})},
+                     "val_percent": job.val_percent, "test_percent": job.test_percent,
+                     **(job.hyperparams or {})},
     }
 
 

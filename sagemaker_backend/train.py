@@ -63,14 +63,22 @@ def _build_dataset(manifest: dict, ds_dir: Path) -> tuple[Path, int, int]:
     frames. Downloading every video first (683 clips, ~300 GB, for 5,296
     frames) ran the instance out of space and memory.
 
-    Returns (path to the written data.yaml, n_train, n_val).
+    Returns (path to the written data.yaml, n_train, n_val, n_test).
+
+    A clip with a ``split`` (train / val / test, decided by the web app by
+    clip, apps/training/splits.py) puts all its frames there. A manifest
+    without splits (jobs from before) keeps the old rule: the last
+    val_percent of frames by file name are validation, and there is no test.
     """
     classes = manifest["classes"]
     samples = []  # (filename, label_text, video_blob, frame_number, image_key)
+    split_of = {}  # filename -> the split its clip was dealt into
     for va in manifest["video_annotations"]:
         for fr in va["frames"]:
             samples.append((fr["filename"], fr["label"], va["video_blob_path"], int(fr["frame_number"]),
                             fr.get("image_key") or ""))
+            if va.get("split") in ("train", "val", "test"):
+                split_of[fr["filename"]] = va["split"]
 
     if not samples:
         raise RuntimeError("manifest has no annotated frames to train on")
@@ -83,17 +91,22 @@ def _build_dataset(manifest: dict, ds_dir: Path) -> tuple[Path, int, int]:
     n_val = max(1, len(samples) * val_pct // 100)
     val_set = set(range(len(samples) - n_val, len(samples)))
     # With very few samples, reuse train as val so YOLO has a val set.
-    tiny = len(samples) < 5
+    by_clip = bool(split_of) and len(split_of) == len(samples)
+    tiny = len(samples) < 5 and not by_clip
+    has_test = by_clip and "test" in split_of.values()
 
-    for split in ("train", "val"):
+    for split in ("train", "val", "test") if has_test else ("train", "val"):
         (ds_dir / "images" / split).mkdir(parents=True, exist_ok=True)
         (ds_dir / "labels" / split).mkdir(parents=True, exist_ok=True)
 
-    counts = {"train": 0, "val": 0}
+    counts = {"train": 0, "val": 0, "test": 0}
 
     def _place(i, filename, label, write_image):
         stem = Path(filename).stem
-        targets = ["train", "val"] if tiny else (["val"] if i in val_set else ["train"])
+        if by_clip:
+            targets = [split_of[filename]]
+        else:
+            targets = ["train", "val"] if tiny else (["val"] if i in val_set else ["train"])
         for split in targets:
             write_image(ds_dir / "images" / split / f"{stem}.jpg")
             (ds_dir / "labels" / split / f"{stem}.txt").write_text(label or "")
@@ -145,8 +158,9 @@ def _build_dataset(manifest: dict, ds_dir: Path) -> tuple[Path, int, int]:
             cap.release()
             local.unlink(missing_ok=True)
 
-    log(f"assembled {extracted}/{len(samples)} frames "
-        f"({'tiny: train==val' if tiny else 'train/val 80/20'})")
+    log(f"assembled {extracted}/{len(samples)} frames: "
+        + (f"by clip, train {counts['train']} / val {counts['val']} / test {counts['test']}" if by_clip
+           else ('tiny: train==val' if tiny else f"train/val, last {val_pct}% val")))
 
     data_yaml = ds_dir / "data.yaml"
     names_block = "\n".join(f"  {i}: {c}" for i, c in enumerate(classes))
@@ -154,10 +168,11 @@ def _build_dataset(manifest: dict, ds_dir: Path) -> tuple[Path, int, int]:
         f"path: {ds_dir}\n"
         f"train: images/train\n"
         f"val: images/val\n"
-        f"nc: {len(classes)}\n"
+        + ("test: images/test\n" if has_test else "")
+        + f"nc: {len(classes)}\n"
         f"names:\n{names_block}\n"
     )
-    return data_yaml, counts["train"], counts["val"]
+    return data_yaml, counts["train"], counts["val"], counts["test"]
 
 
 # Advanced settings the web app may send (beemonitor_web/apps/training/
@@ -242,6 +257,20 @@ def _train(manifest: dict, data_yaml: Path) -> dict:
     epoch_metrics, best_epoch = _epoch_metrics()
     return {"best": best, "metrics": metrics, "epochs": epochs,
             "epoch_metrics": epoch_metrics, "best_epoch": best_epoch}
+
+
+def _test_metrics(best: Path, data_yaml: Path, manifest: dict) -> dict:
+    """best.pt scored once on the test frames, which training never saw."""
+    from ultralytics import YOLO
+
+    r = YOLO(str(best)).val(
+        data=str(data_yaml), split="test", imgsz=int(manifest.get("imgsz", 640)),
+        batch=int(manifest.get("batch_size", 16)), project=str(WORK / "runs"),
+        name="test", exist_ok=True, plots=False, verbose=False,
+    )
+    box = r.box
+    return {"mAP50": round(float(box.map50), 4), "mAP50_95": round(float(box.map), 4),
+            "precision": round(float(box.mp), 4), "recall": round(float(box.mr), 4)}
 
 
 def _epoch_metrics() -> tuple[list, "int | None"]:
@@ -367,8 +396,16 @@ def main() -> int:
 
     try:
         ds_dir = WORK / "dataset"
-        data_yaml, n_train, n_val = _build_dataset(manifest, ds_dir)
+        data_yaml, n_train, n_val, n_test = _build_dataset(manifest, ds_dir)
         out = _train(manifest, data_yaml)
+
+        test_metrics = None
+        if n_test:
+            try:
+                test_metrics = _test_metrics(out["best"], data_yaml, manifest)
+                log(f"test set ({n_test} frames): {test_metrics}")
+            except Exception as e:  # noqa: BLE001 - the model is fine without it
+                log(f"test scoring failed (non-fatal): {e}")
 
         # Best-effort: rendered predictions on the val set for the web UI.
         val_pred_keys: list[str] = []
@@ -397,6 +434,8 @@ def main() -> int:
             "best_epoch": out["best_epoch"],
             "train_count": n_train,
             "val_count": n_val,
+            "test_count": n_test,
+            "test_metrics": test_metrics,
             "val_predictions": val_pred_keys,
             "execution_seconds": round(time.time() - t0, 1),
         }
