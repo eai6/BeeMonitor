@@ -137,7 +137,7 @@ def build_metadata(files: list[dict], cv_titles: set[str], videos: dict[str, dic
                    anon: Anonymiser) -> tuple[list[dict], list[dict], dict[str, int]]:
     """One row per clip of the two sites.
 
-    ``videos`` maps a video_id to ``{storage_key, file_size_bytes, source_id}``
+    ``videos`` maps a video_id to ``{storage_key, file_size_bytes}``
     (from the database). Returns (metadata rows, the private plan of what to
     copy: ``{path, key, size}``, why clips were left out).
     """
@@ -150,7 +150,10 @@ def build_metadata(files: list[dict], cv_titles: set[str], videos: dict[str, dic
         why = None
         if v is None or not v.get("storage_key"):
             why = "not in the database, or no stored file"
-        elif v.get("source_id"):
+        elif "://" in v["storage_key"]:
+            # A clip linked from someone's own bucket (s3://their-bucket/key,
+            # apps/videos/frames.py). A clip *copied in* from a connected
+            # source also has a source_id, but its key is in our bucket.
             why = "kept in someone else's bucket"
         if why:
             skipped[why] = skipped.get(why, 0) + 1

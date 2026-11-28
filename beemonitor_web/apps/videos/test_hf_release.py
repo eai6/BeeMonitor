@@ -56,9 +56,12 @@ class MetadataTests(SimpleTestCase):
     def test_a_clip_with_no_file_or_in_someone_elses_bucket_is_left_out(self):
         files = [_clip("mendels_2024-05-08_15_57_03", "mendels", 1),
                  _clip("mendels_2024-05-08_16_07_03", "mendels", 2)]
-        videos = {"2": {"storage_key": "k.mp4", "source_id": 5}}
+        files.append(_clip("mendels_2024-05-08_16_17_03", "mendels", 3))
+        videos = {"2": {"storage_key": "s3://their-bucket/k.mp4", "source_id": 5},
+                  # copied in from a connected source: in our bucket, so it goes in
+                  "3": {"storage_key": "users/1/k.mp4", "source_id": 5}}
         rows, _, skipped = rel.build_metadata(files, set(), videos, rel.Anonymiser())
-        self.assertEqual(rows, [])
+        self.assertEqual([r["video_title"] for r in rows], ["site_1_2024-05-08_16_17_03"])
         self.assertEqual(sum(skipped.values()), 2)
 
     def test_clips_are_grouped_by_site_day(self):
