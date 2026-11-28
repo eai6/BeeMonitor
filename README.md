@@ -78,6 +78,21 @@ flowchart LR
 - **Infrastructure** (`infra/`): Pulumi for the whole AWS stack. GitHub Actions run the tests, build and
   push images, deploy the web app, publish signed device updates and build these docs.
 
+### How a clip is tracked
+
+Detection in the pipeline is **motion-gated**: YOLO doesn't run on every frame.
+
+- **Motion mode:** every frame is decoded, but only a background-subtraction check (MOG2) runs on the
+  region of interest. The tracker still advances each frame, so lost tracks keep ageing.
+- **When motion is seen:** the last ~0.5 s of frames are detected in one batch and replayed into the
+  tracker, so a bee's arrival isn't missed.
+- **Tracking mode:** the detector runs on every frame until about 30 frames pass without motion, then it
+  drops back to motion mode.
+
+This is the default for every pipeline run (`two_mode_tracking=True` in `sagemaker_backend/inference.py`;
+the logic is in `src/beemonitor/tracking/bee_tracking.py`). Set `two_mode_tracking` to false to run the
+detector on every frame.
+
 ## Repository map
 
 | Folder | What it is |

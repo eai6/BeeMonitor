@@ -71,7 +71,7 @@ The insect detector scores mAP50 0.978 and mAP50-95 0.717 on its validation fram
 | `models/insect_detector_yolo26m/` | The insect detector the paper used (YOLO26m): weights, training settings, per-epoch metrics |
 | `models/nest_detector_yolo12m/` | The nest and hotel detector (YOLOv12m) |
 | `training_data/*.zip` | Each model's training frames and labels in YOLO format, with its train/validation split |
-| `hardware/` | The field unit: the case's 3D-print files (STL), the 2024 unit's bill of parts (the paper's), and the current unit's assembly manual (same case and camera, a new energy module) |
+| `hardware/` | The field unit in two versions: the 2024 unit that recorded these videos (bill of parts, case STL files) and the current one (assembly manual, case STL files) |
 | `code/` | The source code at the paper's release ({{CODE_TAG}}) |
 | `REPRODUCE.md` | How to reproduce the figures and the CV evaluation |
 

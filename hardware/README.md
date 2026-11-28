@@ -44,7 +44,7 @@ The recording module can operate standalone with grid power, or combined with th
 > **auto-calibrated from the bees in your own recordings** using YOLO (see
 > [How Motion-Gated Recording Works](#how-motion-gated-recording-works)).
 
-**Total System Cost: $595 USD**
+**Total System Cost: $585 USD**
 
 
 
@@ -69,9 +69,8 @@ The recording module can operate standalone with grid power, or combined with th
 | Male A to Male A | USB | $10 | [Amazon](https://www.amazon.com/Your-Cable-Store-USB-Cables/dp/B07BZ2M3WM/ref=sr_1_4?crid=34TPGV497YJZB&dib=eyJ2IjoiMSJ9.0uqtYuGtdSIKXM0N_5DeiR_RavNVA9MToj1VRBd6exHlvNqojLA2eTELLtyAZuCCQNbdwg4fdkCIk5C2KPmmhuE74yCbs6WrOJVRjE1YlryB92ksQt7PKXpEB2cWmqfRvBXFuGniyQpI54h8UIhqcRs2k2nVoWiRvo7eEet0HeBaqRl-IjYiq6Nd6BoCUqTdJbRo3gfdyhA-L2zmBA97uB4AmPm64U00WXhFG5l1V0uGqekhfIUDhoBHRcJb0HBEqyO8fJ2I1ffFywEUKzg0V4Pv290iyLOyee-mJqX3rHM.k0NOeN_5xxS_wkdmG4Wz1eVhe994sC9QT1OPo8KMhcU&dib_tag=se&keywords=usb%2Bto%2Busb%2Bshort&qid=1708566655&s=electronics&sprefix=usb%2Bto%2Busb%2Bshort%2Celectronics%2C112&sr=1-4&th=1) |
 | 3D Printed Enclosure | PETG recommended | $50 | Self-print or service |
 | Camera Tripod | 50-inch portable | $20 | [Amazon](https://www.amazon.com/dp/B00XI87KV8?ref_=cm_sw_r_apan_dp_KDSDE4XYJGSKXYBDA4A4&language=en-US&th=1) |
-| Mounting Hardware | M2.5 standoffs, screws, cable glands | $10 | [Amazon](https://www.amazon.com/iUniker-Raspberry-Standoffs-Spacers-Standoff/dp/B0F6MNBQVL/ref=sr_1_1_sspa?dib=eyJ2IjoiMSJ9.R1Y_pSmTsEnF_05yeQt1b0Cosr-xaJQUdix8ximCQWt15Ups-IOyLmjXx8enOAQkz698By1tNK9ZqzE0YB3fp57vkrhey_2U-jLtZyz6e8vRmTNLPpb_hk7bsNcRwBRoHd5pcqROMpt9pk2OUFHUYAPeuT3Wp7sjASDGwtVTa11R8NfpazntKmgVModWjjgd0qkBlER9Ogrx5nDPTWq8ScDG4XfLq1ZAmpzOiH94ok4.Nyid2rA0qLSC6bsZwS6xu2o6kh6tvJSfb6KlWw8MKUo&dib_tag=se&keywords=M2.5+standoffs&qid=1769380197&sr=8-1-spons&sp_csd=d2lkZ2V0TmFtZT1zcF9hdGY&psc=1) |
 
-**Subtotal: $350 USD**
+**Subtotal: $340 USD**
 
 ### Energy Module (Off-Grid)
 

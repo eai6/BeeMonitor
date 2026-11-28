@@ -50,16 +50,24 @@ RETRIEVAL_PER_GB = {"GLACIER_IR": 0.03, "STANDARD_IA": 0.01}
 NEST_MODEL_KEY = "v1/nest_detection.pt"      # apps/training/model_classes.BUILTIN_NEST_KEY
 STEPS = ("check", "tables", "models", "training", "code", "hardware", "upload", "videos", "verify", "all")
 # The unit's build files, from the code on GitHub (the image doesn't hold them).
-# The 2024 unit (the paper's) and the current one share the case and camera;
-# they differ in the energy module. The bill of parts is the 2024 unit's, the
-# manual the current one's.
+# Two versions. The 2024 unit (the paper's) had the 12 MP Pi camera, its case
+# and the 2024 energy module: its bill of parts (hardware/Bill_of_Parts_2024.csv),
+# and the body and lid as first
+# committed (before the Arducam 64 MP case of 2026-09). The current unit is in
+# the assembly manual. The tripod and power connectors never changed.
+# Each entry: dataset path -> (repo path, git ref or None for --ref).
+OLD_CASE = "aea2d99ed9317c2a3115dd5534899e27aa32b84b"   # aea2d99, 2026-01-25: the Pi camera case
 HARDWARE_FILES = {
-    "hardware/Bill_of_Parts.xlsx": "2024_paper_unit/Bill_of_Parts.xlsx",
-    "docs/assets/BeeMonitor-Assembly-Manual.pdf": "current_unit/BeeMonitor-Assembly-Manual.pdf",
-    "hardware/enclosure/enclosure_body.stl": "enclosure/enclosure_body.stl",
-    "hardware/enclosure/enclosure_lid.stl": "enclosure/enclosure_lid.stl",
-    "hardware/enclosure/enclosure_tripod_connector.stl": "enclosure/enclosure_tripod_connector.stl",
-    "hardware/enclosure/power_cable_connector.stl": "enclosure/power_cable_connector.stl",
+    "2024_paper_unit/Bill_of_Parts.csv": ("hardware/Bill_of_Parts_2024.csv", None),
+    "2024_paper_unit/enclosure/enclosure_body.stl": ("hardware/enclosure/enclosure_body.stl", OLD_CASE),
+    "2024_paper_unit/enclosure/enclosure_lid.stl": ("hardware/enclosure/enclosure_lid.stl", OLD_CASE),
+    "2024_paper_unit/enclosure/enclosure_tripod_connector.stl": ("hardware/enclosure/enclosure_tripod_connector.stl", None),
+    "2024_paper_unit/enclosure/power_cable_connector.stl": ("hardware/enclosure/power_cable_connector.stl", None),
+    "current_unit/BeeMonitor-Assembly-Manual.pdf": ("docs/assets/BeeMonitor-Assembly-Manual.pdf", None),
+    "current_unit/enclosure/enclosure_body.stl": ("hardware/enclosure/enclosure_body.stl", None),
+    "current_unit/enclosure/enclosure_lid.stl": ("hardware/enclosure/enclosure_lid.stl", None),
+    "current_unit/enclosure/enclosure_tripod_connector.stl": ("hardware/enclosure/enclosure_tripod_connector.stl", None),
+    "current_unit/enclosure/power_cable_connector.stl": ("hardware/enclosure/power_cable_connector.stl", None),
 }
 
 
@@ -460,8 +468,8 @@ class Command(BaseCommand):
         ref = self.opts["ref"] or self.opts["code_tag"]
         out = self.build / "hardware_release" / "hardware"
         shutil.rmtree(out.parent, ignore_errors=True)
-        for src, dest in HARDWARE_FILES.items():
-            url = f"https://raw.githubusercontent.com/eai6/BeeMonitor/{ref}/{src}"
+        for dest, (src, at) in HARDWARE_FILES.items():
+            url = f"https://raw.githubusercontent.com/eai6/BeeMonitor/{at or ref}/{src}"
             path = out / dest
             path.parent.mkdir(parents=True, exist_ok=True)
             try:
@@ -474,7 +482,7 @@ class Command(BaseCommand):
         # (an earlier layout) go in the same commit.
         self.api().upload_folder(repo_id=self.opts["repo"], repo_type="dataset",
                                  folder_path=str(out.parent), delete_patterns=["hardware/**"],
-                                 commit_message=f"Hardware: case files, the 2024 unit's parts list, the current unit's manual ({ref})")
+                                 commit_message=f"Hardware: the 2024 unit (parts list, Pi camera case) and the current unit (manual, case) ({ref})")
         self.say(f"{len(HARDWARE_FILES)} hardware files from {ref} uploaded")
 
     # ── upload ───────────────────────────────────────────────────────────────
@@ -559,7 +567,7 @@ class Command(BaseCommand):
                      "training_data/insect_detector_yolo26m.zip",
                      "training_data/nest_detector_yolo12m.zip"):
             self.say(f"  {'ok' if name in there else 'MISSING'}: {name}")
-        if not any(p.startswith("hardware/enclosure/") for p in there):
+        if not any(p.startswith("hardware/current_unit/enclosure/") for p in there):
             self.say("  MISSING: hardware/ (run `hardware`)")
         if not any(p.startswith("code/") for p in there):
             self.say("  MISSING: code/ (run `code` after the GitHub release)")
