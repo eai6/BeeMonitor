@@ -46,7 +46,7 @@ Site codes: `mendels` = Site 1, `natalies` = Site 2.
 
 ## Key results reproduced
 
-- 980 h of video recorded: Site 1, 458 h on 50 days; Site 2, 522 h on 46 days (including about 92 h of night video from a scheduler fault, 24–28 Apr).
+- 888 usable hours of video (recorded between 08:00 and 20:00): Site 1, 458 h on 50 days; Site 2, 430 h on 41 days. In all, 980 h were recorded; the other 92 h are Site 2's night video from a scheduler fault (24–28 Apr).
 - Events: precision 0.91 (exit and entry), recall 0.98 (exit) and 0.97 (entry). Trips: precision 0.83 (95% CI 0.80–0.85), recall 0.94 (0.93–0.96).
 - Trips vs provisioned cells, both sites and rounds: r = 0.76, R² = 0.58, n = 96 tube-rounds, p < 0.001.
 - Median trip duration per tube-round: Site 2 8.18 min (n = 37) vs Site 1 5.96 min (n = 59); U = 750, z = −2.57, p = .010, r = .26.
