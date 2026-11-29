@@ -118,8 +118,8 @@ class ScopeQuerysetTests(AccessTestCase):
 
 
 class FrameEditTests(AccessTestCase):
-    """Who may save a frame. Assignment is per frame: a work queue that also
-    keeps two reviewers off the same boxes."""
+    """Who may save a frame. Assignment is per frame: a work queue, not a
+    lock. Any reviewer may fix any frame, so the team can finish the project."""
 
     def test_a_reviewer_may_fix_their_own_frame(self):
         f = self.frame(assigned_to=self.people["reviewer"])
@@ -128,11 +128,11 @@ class FrameEditTests(AccessTestCase):
     def test_a_reviewer_may_fix_a_frame_nobody_holds(self):
         self.assertTrue(self.project.may_edit_frame(self.people["reviewer"], self.frame()))
 
-    def test_a_reviewer_may_not_fix_someone_elses(self):
+    def test_a_reviewer_may_fix_someone_elses(self):
         other = User.objects.create_user("other", password="x")
         ProjectShare.objects.create(project=self.project, user=other, role="reviewer")
         f = self.frame(assigned_to=other)
-        self.assertFalse(self.project.may_edit_frame(self.people["reviewer"], f))
+        self.assertTrue(self.project.may_edit_frame(self.people["reviewer"], f))
 
     def test_a_manager_may_fix_any_frame(self):
         f = self.frame(assigned_to=self.people["reviewer"])

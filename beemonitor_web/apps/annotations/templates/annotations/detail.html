@@ -74,7 +74,7 @@
 {% if can_review and mine.left or can_review and not can_assign %}
 <div class="bg-white rounded-lg mb-4 border-2 border-amber-600 px-5 py-4 flex flex-wrap items-center gap-5">
   <div class="flex-1 min-w-[16rem]">
-    <div class="text-[11px] font-bold text-amber-700 uppercase tracking-wide">Your review queue</div>
+    <div class="text-[11px] font-bold text-amber-700 uppercase tracking-wide">{% if mine.left or not help.left %}Your review queue{% elif mine.assigned %}Your frames are done{% else %}Nothing assigned to you{% endif %}</div>
     {% if mine.left %}
     <div class="flex items-baseline gap-2 mt-0.5">
       <span class="text-3xl font-bold text-gray-900">{{ mine.left }}</span>
@@ -84,8 +84,16 @@
       <div class="h-2 bg-amber-600" style="width: {{ mine.pct }}%"></div>
     </div>
     <p class="text-xs text-gray-500 mt-2">Check each box SAM 3 drew: keep it, fix it or delete it, and add any insect it missed.</p>
+    {% elif help.left %}
+    {% comment %}Their own list is done (or empty): help with everyone else's.{% endcomment %}
+    <div class="flex items-baseline gap-2 mt-0.5">
+      <span class="text-3xl font-bold text-gray-900">{{ help.left }}</span>
+      <span class="text-sm text-gray-600">frame{{ help.left|pluralize }} still to review in the project</span>
+    </div>
+    <p class="text-[13px] text-gray-600 mt-1">{% if help.pool %}{{ help.pool }} unassigned{% if help.people %} &middot; {% endif %}{% endif %}{% for name, n in help.people %}{{ n }} assigned to {{ name }}{% if not forloop.last %} &middot; {% endif %}{% endfor %}</p>
+    <p class="text-xs text-gray-500 mt-1">Help review starts from the end of everyone's lists, so you don't open the frame someone else is on.</p>
     {% else %}
-    <p class="text-sm text-gray-700 mt-1">Nothing assigned to you{% if unassigned %} &mdash; {{ unassigned }} frame{{ unassigned|pluralize }} in the pool{% endif %}.</p>
+    <p class="text-sm text-gray-700 mt-1">Every frame in the project is reviewed.</p>
     {% endif %}
   </div>
   <div class="flex items-center gap-2">
@@ -97,11 +105,15 @@
     </form>
     <a href="{% url 'annotations:editor' project.pk %}?who=me&status=review"
        class="bg-amber-600 hover:bg-amber-700 text-white px-5 py-3 rounded-lg text-[15px] font-bold">Continue reviewing &rarr;</a>
-    {% elif unassigned %}
+    {% elif help.left %}
+    {% if unassigned %}
     <form method="post" action="{% url 'annotations:take_frames' project.pk %}">
       {% csrf_token %}<input type="hidden" name="count" value="100">
-      <button class="bg-amber-600 hover:bg-amber-700 text-white px-5 py-3 rounded-lg text-[15px] font-bold">Take 100 frames</button>
+      <button class="text-sm text-amber-800 hover:underline px-2 font-semibold">Take 100 frames</button>
     </form>
+    {% endif %}
+    <a href="{% url 'annotations:editor' project.pk %}?who=help&status=review"
+       class="bg-amber-600 hover:bg-amber-700 text-white px-5 py-3 rounded-lg text-[15px] font-bold">Help review &rarr;</a>
     {% endif %}
   </div>
 </div>

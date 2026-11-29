@@ -216,6 +216,42 @@ class TakeViewTests(AssignmentTestCase):
         self.assertEqual(resp.status_code, 404)
 
 
+class HelpReviewTests(AssignmentTestCase):
+    """Once their own frames are done, a reviewer helps with everyone else's,
+    walking from the end so they don't open the frame its owner is on."""
+
+    def setUp(self):
+        super().setUp()
+        self.v1, self.v2 = self.clip(frames=3), self.clip(frames=3, day=1)
+        self.frames().filter(video=self.v1).update(assigned_to=self.kwame)
+        self.frames().filter(video=self.v2, frame_number=0).update(assigned_to=self.jill)
+
+    def test_counts_are_everything_not_on_my_list(self):
+        h = assignments.help_counts(self.project, self.jill)
+        self.assertEqual(h, {"left": 5, "pool": 2, "people": [("kwame", 3)]})
+
+    def test_the_project_page_offers_help_when_my_frames_are_done(self):
+        self.frames().filter(assigned_to=self.jill).update(reviewed=True)
+        self.client.force_login(self.jill)
+        page = self.client.get(reverse("annotations:detail", args=[self.project.pk])).content.decode()
+        self.assertIn("Your frames are done", page)
+        self.assertIn("who=help", page)
+        self.assertIn("3 assigned to kwame", page)
+
+    def test_help_opens_at_the_end_and_walks_backwards(self):
+        self.client.force_login(self.jill)
+        url = reverse("annotations:editor", args=[self.project.pk])
+        resp = self.client.get(url + "?who=help&status=review")
+        self.assertIn(f"video={self.v2.pk}&frame=20", resp["Location"])
+        page = self.client.get(resp["Location"])
+        self.assertIn(f"video={self.v2.pk}&frame=10", page.context["next_frame_url"])
+        self.assertEqual(page.context["current_frame_index"], 1)
+        # kwame's frame says whose it is.
+        page = self.client.get(url + f"?video={self.v1.pk}&frame=0&who=help&status=review")
+        self.assertEqual(page.context["helping_for"], "kwame")
+        self.assertEqual(page.context["next_frame_url"], "")
+
+
 class MigrationTests(TestCase):
     """0012 copies each clip assignment onto that clip's unreviewed frames."""
 

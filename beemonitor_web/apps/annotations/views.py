@@ -306,6 +306,8 @@ class ProjectDetailView(LoginRequiredMixin, DetailView):
         ctx["review_breakdown"] = [w for w in loads if w["reviewed_total"]]
         ctx["review_unrecorded"] = assign_mod.reviewers(project)[1]
         ctx["unassigned"] = assign_mod.unassigned_count(project)
+        # When their own list is done, a reviewer helps with everyone else's.
+        ctx["help"] = assign_mod.help_counts(project, user)
 
         if tab == "frames":
             self._frames_context(ctx, frames_mod, assign_mod)
@@ -865,6 +867,48 @@ class AddVideosGridView(LoginRequiredMixin, View):
                              "has_more": len(videos) == ADD_PAGE_SIZE and next_offset < qs.count()})
 
 
+def _account_rails(user, accessible, qs, params):
+    """The add-clips rail's Account menu and its site rows.
+
+    Accounts: every account whose clips this user can see, with how many —
+    their own, the owners of units shared with them, and for a platform admin
+    everyone. Listed only when there is more than one. Sites: those of the
+    chosen account's clips (or of every clip the user can see through a
+    share), not only the user's own. Uploads have a site but no unit, so
+    without this another account's uploads had no row to pick them by.
+    """
+    from apps.videos import workspace
+    from apps.videos.models import Site
+
+    rows = list(accessible.order_by().values("user_id", "user__username")
+                .annotate(n=models.Count("id")))
+    rows.sort(key=lambda r: (r["user_id"] != user.id, (r["user__username"] or "").lower()))
+    owner = str(params.get("owner") or "")
+    accounts = []
+    if len(rows) > 1 or owner:
+        accounts = [{"id": r["user_id"], "name": r["user__username"], "count": r["n"],
+                     "is_you": r["user_id"] == user.id,
+                     "selected": owner == str(r["user_id"])} for r in rows]
+
+    if owner.isdigit():
+        scope = accessible.filter(user_id=int(owner))
+    elif user.is_superuser:
+        # Every account's sites would be a very long list: pick an account first.
+        scope = accessible.filter(user=user)
+    else:
+        scope = accessible
+    in_scope = models.Q(pk__in=scope.exclude(site=None).values("site_id"))
+    if not owner or owner == str(user.id):
+        in_scope |= models.Q(user=user)   # your own sites, with or without clips yet
+    sites = Site.objects.filter(in_scope).select_related("user").order_by("name")
+    site_rows = workspace.site_rows(
+        sites, workspace._values(params, "site_id"),
+        dict(qs.exclude(site=None).order_by().values_list("site_id").annotate(models.Count("id"))))
+    for row in site_rows:
+        row["owner"] = "" if row["obj"].user_id == user.id else row["obj"].user.username
+    return accounts, site_rows
+
+
 class AddVideosWorkspaceView(LoginRequiredMixin, TemplateView):
     """Choosing clips to annotate, in the interface built for choosing clips.
 
@@ -914,16 +958,15 @@ class AddVideosWorkspaceView(LoginRequiredMixin, TemplateView):
             qs = qs.exclude(pk__in=in_project)
 
         videos = _page_of_clips(qs, in_project, 0)
+        accounts, site_rows = _account_rails(self.request.user, accessible, qs, params)
 
         ctx.update({
             "project": project,
+            "accounts": accounts,
             "f": workspace.current_filter(params),
             "opts": workspace.filter_options(accessible),
             "device_rows": rows,
-            "site_rows": workspace.site_rows(
-                Site.objects.filter(user=self.request.user).order_by("name"),
-                workspace._values(params, "site_id"),
-                dict(qs.exclude(site=None).order_by().values_list("site_id").annotate(models.Count("id")))),
+            "site_rows": site_rows,
             "video_days": workspace.group_by_day(videos, dots),
             "video_count": qs.count(),
             "page_size": ADD_PAGE_SIZE,
@@ -1161,7 +1204,7 @@ def _editor_landing(project, user, params):
         hit = (todo.filter(video_id=video_id).order_by("frame_number").first()
                or frames.filter(video_id=video_id).order_by("frame_number").first())
     elif f is not None:
-        hit = queue.order_by(*order).first()
+        hit = queue.order_by(*([f"-{k}" for k in order] if frames_mod.backwards(f) else order)).first()
     else:
         hit = (todo.filter(assigned_to=user).order_by(*order).first()
                or todo.filter(assigned_to__isnull=True).order_by(*order).first()
@@ -1228,10 +1271,14 @@ class AnnotationEditorView(LoginRequiredMixin, TemplateView):
                 logger.error("Editor: video %s not in project %s: %s", video_id, project.pk, e)
                 video = None
             try:
-                annotation = Annotation.objects.get(
+                annotation = Annotation.objects.select_related("assigned_to").get(
                     project=project, video=video, frame_number=frame_number
                 )
                 boxes = annotation.boxes
+                # On someone else's list: say so, so a helper knows whose
+                # frame this is. Saving it is still allowed (may_edit_frame).
+                if annotation.assigned_to_id not in (None, self.request.user.id):
+                    ctx["helping_for"] = annotation.assigned_to.username
             except Annotation.DoesNotExist:
                 boxes = []
 
@@ -1265,7 +1312,8 @@ class AnnotationEditorView(LoginRequiredMixin, TemplateView):
         ctx["prev_frame_url"] = ""
         ctx["next_frame_url"] = ""
         if video:
-            pos, total, prev, nxt = frames_mod.neighbours(queue, video.pk, frame_number)
+            pos, total, prev, nxt = frames_mod.neighbours(
+                queue, video.pk, frame_number, reverse=frames_mod.backwards(f))
             base_url = f"/annotations/{project.pk}/edit/"
             ctx["total_project_frames"] = total
             ctx["current_frame_index"] = min(pos, total)
@@ -1324,8 +1372,8 @@ class TransferVideoView(LoginRequiredMixin, View):
 
 class SaveAnnotationView(LoginRequiredMixin, View):
     def post(self, request, pk):
-        # Reviewing. The per-frame check below narrows it further: a reviewer
-        # fixes what is assigned to them, or what nobody holds.
+        # Reviewing: any reviewer may save any frame of the project, assigned
+        # to them or not (may_edit_frame).
         project = get_object_or_404(
             AnnotationProject.reviewable(request.user), pk=pk)
         try:
@@ -1345,10 +1393,7 @@ class SaveAnnotationView(LoginRequiredMixin, View):
         frame = (Annotation.objects.select_related("assigned_to")
                  .filter(project=project, video=video, frame_number=frame_number).first())
         if not project.may_edit_frame(request.user, frame):
-            return JsonResponse(
-                {"error": f"This frame is assigned to {frame.assigned_to.username}. "
-                          "Take frames from the unassigned pool, or ask a manager."},
-                status=403)
+            return JsonResponse({"error": "Only reviewers can save frames."}, status=403)
 
         # A human saving in the editor = a human review.
         from django.utils import timezone

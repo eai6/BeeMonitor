@@ -30,7 +30,8 @@
             <input type="checkbox" name="device" value="{{ row.obj.id }}" class="dev-cb rounded border-gray-300 shrink-0"
                    {% if row.selected %}checked{% endif %} onchange="this.form.submit()">
             <span class="w-1.5 h-1.5 rounded-full shrink-0" style="background: {% if row.count %}{{ row.dot }}{% else %}#d1d5db{% endif %}"></span>
-            <span class="flex-1 text-[13px] truncate {% if row.count %}text-gray-900{% else %}text-gray-400{% endif %}">{{ row.obj.name }}</span>
+            <span class="flex-1 text-[13px] truncate {% if row.count %}text-gray-900{% else %}text-gray-400{% endif %}">{{ row.obj.name }}</span>{% if row.owner %}
+            <span class="text-[11px] text-gray-500 truncate max-w-[6rem]">{{ row.owner }}</span>{% endif %}
             <span class="text-[11px] {% if row.count %}text-gray-500{% else %}text-gray-400{% endif %}">{{ row.count }}</span>
           </label>
           {% endfor %}
@@ -41,7 +42,8 @@
             <input type="checkbox" name="site_id" value="{{ row.obj.id }}" class="dev-cb rounded border-gray-300 shrink-0"
                    {% if row.selected %}checked{% endif %} onchange="this.form.submit()">
             <span class="w-1.5 h-1.5 rounded-full shrink-0 {% if row.count %}bg-gray-500{% else %}bg-gray-300{% endif %}"></span>
-            <span class="flex-1 text-[13px] truncate {% if row.count %}text-gray-900{% else %}text-gray-400{% endif %}">{{ row.obj.name }}</span>
+            <span class="flex-1 text-[13px] truncate {% if row.count %}text-gray-900{% else %}text-gray-400{% endif %}">{{ row.obj.name }}</span>{% if row.owner %}
+            <span class="text-[11px] text-gray-500 truncate max-w-[6rem]">{{ row.owner }}</span>{% endif %}
             <span class="text-[11px] {% if row.count %}text-gray-500{% else %}text-gray-400{% endif %}">{{ row.count }}</span>
           </label>
           {% endfor %}

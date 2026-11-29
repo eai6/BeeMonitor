@@ -40,6 +40,18 @@
           </label>
           {% endfor %}
         </div>
+        {% if accounts %}
+        <label class="block space-y-1.5">
+          <span class="block text-[11px] font-semibold text-gray-500 uppercase tracking-wide">Account</span>
+          <select name="owner" onchange="this.form.submit()"
+                  class="w-full h-10 border border-gray-300 rounded-md px-2 text-[13px] bg-white">
+            <option value="">All accounts</option>
+            {% for a in accounts %}
+            <option value="{{ a.id }}" {% if a.selected %}selected{% endif %}>{% if a.is_you %}You ({{ a.name }}){% else %}{{ a.name }}{% endif %} &middot; {{ a.count }} clip{{ a.count|pluralize }}</option>
+            {% endfor %}
+          </select>
+        </label>
+        {% endif %}
         {% include "videos/_review_filters.html" %}
       </form>
     </div>

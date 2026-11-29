@@ -127,3 +127,20 @@ def release(project, user):
     """Return this person's unreviewed frames to the pool. Returns how many."""
     return (Annotation.objects.filter(project=project, assigned_to=user, reviewed=False)
             .update(assigned_to=None, assigned_by=None, assigned_at=None))
+
+
+def help_counts(project, user):
+    """What is left that is not on ``user``'s list: ``{left, pool, people}``,
+    ``people`` being ``[(username, n)]``, most left first. For the "Help
+    review" card a reviewer sees once their own frames are done."""
+    todo = Annotation.objects.filter(project=project, reviewed=False).exclude(assigned_to=user)
+    rows = (todo.order_by().values("assigned_to_id", "assigned_to__username")
+            .annotate(n=Count("id")))
+    pool_n, people = 0, []
+    for r in rows:
+        if r["assigned_to_id"] is None:
+            pool_n = r["n"]
+        else:
+            people.append((r["assigned_to__username"], r["n"]))
+    people.sort(key=lambda p: (-p[1], p[0].lower()))
+    return {"left": pool_n + sum(n for _u, n in people), "pool": pool_n, "people": people}

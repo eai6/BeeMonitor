@@ -44,6 +44,7 @@
     <option value="">Assigned: anyone</option>
     <option value="me" {% if frame_filter.who == "me" %}selected{% endif %}>Mine</option>
     <option value="none" {% if frame_filter.who == "none" %}selected{% endif %}>Unassigned</option>
+    <option value="help" {% if frame_filter.who == "help" %}selected{% endif %}>Not mine</option>
     {% for m in members %}{% if not m.is_you %}
     <option value="{{ m.user.pk }}" {% if frame_filter.who == m.user.pk|stringformat:"s" %}selected{% endif %}>{{ m.user.username }}</option>
     {% endif %}{% endfor %}

@@ -541,9 +541,20 @@ def batch_sites(rows):
     return sorted({r["site"] for r in rows if r.get("site")}, key=str.lower)
 
 
-def batch_reviewers(rows):
-    """Everyone who reviewed a clip of the batch, sorted (memory/74)."""
-    return sorted({n for r in rows for n in r.get("reviewers") or []}, key=str.lower)
+def batch_reviewers(batch_id):
+    """The people who may review the batch, for its Reviewed by filter
+    (memory/74): whoever launched it and the reviewers invited to it, sorted.
+
+    From the batch's People list, not from who has a review on its clips: a
+    reviewer invited today is listed before they vote, and someone removed
+    from the batch drops off. Viewers can't review, so they aren't listed."""
+    from .models import BatchMember, PipelineRun
+
+    names = set(PipelineRun.objects.filter(batch_id=batch_id)
+                .values_list("user__username", flat=True).distinct())
+    names |= set(BatchMember.objects.filter(batch_id=batch_id, role=BatchMember.Role.REVIEWER)
+                 .values_list("user__username", flat=True))
+    return sorted(names - {None, ""}, key=str.lower)
 
 
 def batch_devices(rows):

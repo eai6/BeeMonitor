@@ -29,7 +29,7 @@ def parse(params):
     f = {k: (params.get(k) or "").strip() for k in FILTER_KEYS}
     if f["status"] not in STATUSES:
         f["status"] = "review"
-    if f["who"] not in ("", "me", "none") and not f["who"].isdigit():
+    if f["who"] not in ("", "me", "none", "help") and not f["who"].isdigit():
         f["who"] = ""
     if not f["device"].isdigit():
         f["device"] = ""
@@ -58,6 +58,10 @@ def base(project, f, user):
         qs = qs.filter(assigned_to=user)
     elif who == "none":
         qs = qs.filter(assigned_to__isnull=True)
+    elif who == "help":
+        # Helping: every frame that is not on the user's own list, the pool's
+        # and other people's. Walked from the end (see backwards()).
+        qs = qs.exclude(assigned_to=user)
     elif who:
         qs = qs.filter(assigned_to_id=int(who))
     if f.get("device"):
@@ -188,12 +192,23 @@ def _presign(cards):
         logging.getLogger(__name__).warning("Failed to presign thumbnails: %s", e)
 
 
-def neighbours(qs, video_id, frame):
+def backwards(f):
+    """Whether the editor walks this queue from the end.
+
+    Helping (``who=help``) does: each person works their own list from the
+    start, so a helper coming from the end meets them in the middle instead of
+    opening the frame they are on.
+    """
+    return bool(f) and f.get("who") == "help"
+
+
+def neighbours(qs, video_id, frame, reverse=False):
     """(position, total, prev, next) of a frame within ``qs``.
 
     ``prev``/``next`` are ``(video_id, frame_number)`` or None. The frame need
     not be in ``qs``: after saving, a frame leaves the "to review" queue and
-    next is still the one after it.
+    next is still the one after it. ``reverse`` walks from the end: next is
+    the frame before it.
     """
     v, n = int(video_id), int(frame)
     before = Q(video_id__lt=v) | Q(video_id=v, frame_number__lt=n)
@@ -201,4 +216,6 @@ def neighbours(qs, video_id, frame):
     prev = (qs.filter(before).order_by("-video_id", "-frame_number")
             .values_list(*ORDER).first())
     nxt = qs.filter(after).order_by(*ORDER).values_list(*ORDER).first()
+    if reverse:
+        return qs.filter(after).count() + 1, qs.count(), nxt, prev
     return qs.filter(before).count() + 1, qs.count(), prev, nxt

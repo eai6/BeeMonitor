@@ -38,6 +38,10 @@
     <span class="text-sm text-gray-700 font-medium">
       Frame {{ current_frame_index }} of {{ total_project_frames }}
     </span>
+    {% if helping_for %}
+    <span class="text-xs font-semibold text-amber-900 bg-amber-100 border border-amber-300 rounded-full px-2.5 py-1"
+          title="Saving marks it reviewed by you, and it comes off {{ helping_for }}'s list.">Assigned to {{ helping_for }} &middot; you're helping</span>
+    {% endif %}
     <a href="{{ next_frame_url|default:'#' }}"
        class="px-3 py-1.5 bg-white border border-gray-300 rounded text-sm font-medium {% if not next_frame_url %}opacity-40 pointer-events-none{% else %}hover:bg-gray-50{% endif %}"
        {% if not next_frame_url %}tabindex="-1"{% endif %}>

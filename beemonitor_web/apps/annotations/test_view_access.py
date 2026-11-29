@@ -149,9 +149,17 @@ class WritePathTests(ViewAccessTestCase):
         self.hold("reviewer")
         self.assertEqual(self.save_as("reviewer"), 200)
 
-    def test_a_reviewer_cannot_fix_someone_elses_frame(self):
+    def test_a_reviewer_can_fix_someone_elses_frame(self):
         self.hold("reviewer2")
-        self.assertEqual(self.save_as("reviewer"), 403)
+        self.assertEqual(self.save_as("reviewer"), 200)
+
+    def test_a_reviewer_can_change_a_frame_someone_else_reviewed(self):
+        self.hold("reviewer2")
+        self.assertEqual(self.save_as("reviewer2"), 200)
+        self.assertEqual(self.save_as("reviewer"), 200)
+        self.frame.refresh_from_db()
+        self.assertEqual(self.frame.reviewed_by, self.people["reviewer"])
+        self.assertEqual(self.frame.assigned_to, self.people["reviewer2"])
 
     def test_a_manager_can_fix_anyones_frame(self):
         self.hold("reviewer2")

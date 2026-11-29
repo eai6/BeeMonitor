@@ -43,9 +43,10 @@ class BatchSelectTests(FilterBase):
     def test_rows_say_who_reviewed_them(self):
         # memory/74: the Reviewed by filter.
         from django.contrib.auth import get_user_model
-        from apps.pipelines.models import AddedEvent
+        from apps.pipelines.models import AddedEvent, BatchMember
 
         pat = get_user_model().objects.create_user("pat", password="x")
+        BatchMember.objects.create(batch_id=self.batch, user=pat, role="reviewer")
         ClipReview.objects.create(run=self.run_a, user=self.user)
         AddedEvent.objects.create(run=self.run_a, user=pat, frame=1, action="enter", reference="1")
         page = self.page()
@@ -55,6 +56,20 @@ class BatchSelectTests(FilterBase):
         self.assertContains(page, f'data-f-by="{" ".join(names)}"')
         self.assertContains(page, f'value="!pat">Not by pat')
         self.assertContains(page, f'>You ({self.user.username})<')
+
+    def test_reviewed_by_lists_the_batchs_people_not_whoever_reviewed(self):
+        from django.contrib.auth import get_user_model
+        from apps.pipelines.models import AddedEvent, BatchMember
+
+        User = get_user_model()
+        lee = User.objects.create_user("lee", password="x")      # invited, no votes yet
+        vic = User.objects.create_user("vic", password="x")      # a viewer
+        zed = User.objects.create_user("zed", password="x")      # not on the batch
+        BatchMember.objects.create(batch_id=self.batch, user=lee, role="reviewer")
+        BatchMember.objects.create(batch_id=self.batch, user=vic, role="viewer")
+        AddedEvent.objects.create(run=self.run_a, user=zed, frame=1, action="enter", reference="1")
+        self.assertEqual(self.page().context["batch_reviewers"],
+                         sorted(["lee", self.user.username], key=str.lower))
 
     def test_taking_a_clip_out_and_putting_it_back(self):
         ClipReview.objects.create(run=self.run_b, user=self.user)

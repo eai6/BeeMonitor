@@ -136,16 +136,12 @@ class AnnotationProject(models.Model):
         """Whether this user may save this frame (an ``Annotation``, or None
         for a frame nobody has sampled yet).
 
-        A reviewer fixes the frames assigned to them, and anything nobody
-        holds. A frame assigned to someone else is theirs: two people fixing
-        the same boxes keep re-deciding the same judgement calls. Managers are
-        not confined — they hand the work out and settle disputes.
+        Any reviewer may fix any frame: their own, the pool's, one assigned to
+        someone else, and one already reviewed. A reviewer works their own
+        frames first, then helps with the rest until the project is done; the
+        assignment says whose list a frame is on, not who may touch it.
         """
-        if self.allows(user, "manager"):
-            return True
-        if not self.allows(user, "reviewer"):
-            return False
-        return frame is None or frame.assigned_to_id in (None, user.id)
+        return self.allows(user, "reviewer")
 
     def save(self, *args, **kwargs):
         if not self.classes:
