@@ -34,7 +34,7 @@ All code is in the notebook: one section per figure, no separate scripts.
 | `review_events.csv` | 5,710 | Exit/entry events in reviewed clips, with the reviewer's decision (`review`) |
 | `review_trips.csv` | 1,302 | Trips in reviewed clips, with the reviewer's decision and `source` (pipeline or reviewer) |
 
-Site codes: `mendels` = Site 1, `natalies` = Site 2.
+Sites are Site 1 and Site 2. The raw CSVs in `data/` use the sites' own names; `data/site_names.json` maps them to Site 1 and Site 2 and is not published. The Hugging Face tables already use Site 1 and Site 2.
 
 ## Definitions
 
