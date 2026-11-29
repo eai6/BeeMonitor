@@ -1277,7 +1277,7 @@ def batch_detail(request, batch_id):
     # list, not the first row's device wearing the whole batch's name.
     batch_devices = aggregate.batch_devices(rows)
     batch_sites = aggregate.batch_sites(rows)
-    batch_reviewers = aggregate.batch_reviewers(batch_id)
+    batch_reviewers = aggregate.batch_reviewers(batch_id, request.user)
     failure_groups = failure_taxonomy.group([
         (r["video"].pk if r["video"] else None, r["error"], r["run"].started_at)
         for r in rows if r["status"] == "failed"

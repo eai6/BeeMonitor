@@ -168,6 +168,24 @@ class EventReviewTests(TestCase):
         self.assertEqual(self.vote(self.stranger, "accepted").status_code, 404)
         self.assertFalse(EventReview.objects.exists())
 
+    def test_a_platform_admin_may_review_anyones_batch(self):
+        from decimal import Decimal
+
+        from apps.accounts.models import UsageEvent
+
+        admin = User.objects.create_superuser("admin", password="x")
+        self.assertEqual(self.vote(admin, "rejected", "not an event").status_code, 200)
+        self.assertEqual(EventReview.objects.get().user, admin)
+        self.client.force_login(admin)
+        page = self.client.get(reverse("pipelines:batch_detail", args=[self.batch]))
+        self.assertIn("admin", page.context["batch_reviewers"])
+        # The owner's GPU work on the admin's user page links to the batch.
+        UsageEvent.objects.create(user=self.owner, kind="analysis", gpu_seconds=60,
+                                  instance_type="ml.g4dn.xlarge", credits=Decimal("0.02"),
+                                  source_type="job", source_id=str(self.job.pk))
+        page = self.client.get(reverse("platform_admin:user", args=[self.owner.pk]))
+        self.assertContains(page, reverse("pipelines:batch_detail", args=[self.batch]))
+
     def test_a_bad_verdict_or_reason_is_refused(self):
         self.assertEqual(self.vote(self.owner, "maybe").status_code, 400)
         self.assertEqual(self.vote(self.owner, "rejected", "too blurry").status_code, 400)

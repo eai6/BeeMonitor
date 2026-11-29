@@ -47,12 +47,18 @@ def member_role(user, run):
 def can_view(user, run) -> bool:
     if not getattr(user, "is_authenticated", False):
         return False
+    if user.is_superuser:
+        return True
     return run.user_id == user.pk or member_role(user, run) is not None
 
 
 def can_review(user, run) -> bool:
+    """The launcher, the batch's invited reviewers, and platform admins, who
+    can open any run (Video.accessible) and review it as well."""
     if not getattr(user, "is_authenticated", False):
         return False
+    if user.is_superuser:
+        return True
     from .models import BatchMember
 
     return run.user_id == user.pk or member_role(user, run) == BatchMember.Role.REVIEWER

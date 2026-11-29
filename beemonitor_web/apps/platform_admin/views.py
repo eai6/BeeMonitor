@@ -175,8 +175,7 @@ class UserDetailView(PlatformPage):
             life_cost=life["cost"] or 0, life_credits=life["cr"] or 0, life_hours=u.life_seconds / 3600,
             chart=charts.stacked(weeks, [UsageEvent.Kind(s).label if s in UsageEvent.Kind.values else s
                                          for s in series], "Week starting"),
-            usage=[{"e": e, "gpu": GPU_NAMES.get(e.instance_type, e.instance_type),
-                    "hours": e.gpu_seconds / 3600} for e in events.order_by("-created_at")[:25]],
+            usage=_usage_rows(events.order_by("-created_at")[:25]),
             units=Device.objects.filter(owner=u).order_by("-last_seen_at"),
             logins=LoginEvent.objects.filter(user=u)[:15],
             history=AdminAction.objects.filter(target=u).select_related("actor")[:30],
@@ -186,6 +185,32 @@ class UserDetailView(PlatformPage):
             pro_default_until=(timezone.localdate() + timedelta(days=PRO_DEFAULT_DAYS)).isoformat(),
         )
         return ctx
+
+
+def _usage_rows(events):
+    """The user page's Recent GPU work, each video analysis linked to what it
+    ran for: its batch, else its run, so an admin can open and review it."""
+    from django.urls import reverse
+
+    from apps.pipelines.models import PipelineRun
+
+    events = list(events)
+    job_ids = [int(e.source_id) for e in events
+               if e.source_type == "job" and str(e.source_id).isdigit()]
+    links = {}
+    for run in PipelineRun.objects.filter(gpu_job_id__in=job_ids).only(
+            "pk", "pipeline_id", "batch_id", "gpu_job_id"):
+        # A job's runs: its batch when one of them is in a batch, else a run.
+        if run.batch_id:
+            links[run.gpu_job_id] = reverse("pipelines:batch_detail", args=[run.batch_id])
+        else:
+            links.setdefault(run.gpu_job_id,
+                             reverse("pipelines:run_detail", args=[run.pipeline_id, run.pk]))
+    return [{"e": e, "gpu": GPU_NAMES.get(e.instance_type, e.instance_type),
+             "hours": e.gpu_seconds / 3600,
+             "link": links.get(int(e.source_id)) if e.source_type == "job"
+             and str(e.source_id).isdigit() else None}
+            for e in events]
 
 
 # Holds a new password from the POST that made it to the page that shows it.

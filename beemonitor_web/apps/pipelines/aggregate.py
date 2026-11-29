@@ -541,7 +541,7 @@ def batch_sites(rows):
     return sorted({r["site"] for r in rows if r.get("site")}, key=str.lower)
 
 
-def batch_reviewers(batch_id):
+def batch_reviewers(batch_id, viewer=None):
     """The people who may review the batch, for its Reviewed by filter
     (memory/74): whoever launched it and the reviewers invited to it, sorted.
 
@@ -554,6 +554,10 @@ def batch_reviewers(batch_id):
                 .values_list("user__username", flat=True).distinct())
     names |= set(BatchMember.objects.filter(batch_id=batch_id, role=BatchMember.Role.REVIEWER)
                  .values_list("user__username", flat=True))
+    if viewer is not None and viewer.is_superuser:
+        # A platform admin may review any batch (review.can_review): their
+        # own reviews need their name in the menu.
+        names.add(viewer.username)
     return sorted(names - {None, ""}, key=str.lower)
 
 
