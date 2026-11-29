@@ -93,6 +93,19 @@ class ScanTests(SimpleTestCase):
         self.assertEqual(set(found), {"tables/bad.csv", "natalies_x.jpg"})
         self.assertIn("maria@example.org", found["tables/bad.csv"])
 
+    def test_a_notebook_is_scanned_without_its_images(self):
+        import json
+
+        nb = {"cells": [
+            {"cell_type": "code", "source": ["x = 1\n"], "outputs": [
+                {"output_type": "display_data", "data": {"image/png": "QmariaQ", "text/plain": ["<Figure>"]}}]},
+            {"cell_type": "markdown", "source": ["Site 1 and Site 2"]}]}
+        terms = rel.forbidden_terms(["maria"])
+        self.assertEqual(rel.scan_text(rel.notebook_text(json.dumps(nb)), terms), [])
+        nb["cells"][1]["source"] = ["Site 1 (mendels)"]
+        nb["cells"][0]["outputs"].append({"output_type": "stream", "text": ["reviewed by maria\n"]})
+        self.assertEqual(sorted(rel.scan_text(rel.notebook_text(json.dumps(nb)), terms)), ["maria", "mendel"])
+
     def test_the_split_is_the_trainers(self):
         names = [f"c_f{i:06d}.jpg" for i in range(10)]
         self.assertEqual(rel.yolo_split(names, 20), {"c_f000008.jpg", "c_f000009.jpg"})

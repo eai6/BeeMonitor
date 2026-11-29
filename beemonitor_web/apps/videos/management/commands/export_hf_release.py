@@ -11,6 +11,7 @@ Every step can be re-run; what is already on the Hub is skipped.
     python manage.py export_hf_release videos   --repo eai6/beemonitor-2024 [--limit 2] [--dry-run]
     python manage.py export_hf_release code     --repo eai6/beemonitor-2024 --code-tag paper-v1.0
     python manage.py export_hf_release hardware --repo eai6/beemonitor-2024 [--ref main]
+    python manage.py export_hf_release notebook --repo eai6/beemonitor-2024 [--ref main]
     python manage.py export_hf_release upload   --repo eai6/beemonitor-2024 \
         --src nest.zip --dest training_data/nest_detector_yolo12m.zip
     python manage.py export_hf_release verify   --repo eai6/beemonitor-2024
@@ -48,7 +49,10 @@ NEEDS_RESTORE = {"GLACIER", "DEEP_ARCHIVE"}
 EGRESS_PER_GB = 0.09
 RETRIEVAL_PER_GB = {"GLACIER_IR": 0.03, "STANDARD_IA": 0.01}
 NEST_MODEL_KEY = "v1/nest_detection.pt"      # apps/training/model_classes.BUILTIN_NEST_KEY
-STEPS = ("check", "tables", "models", "training", "code", "hardware", "upload", "videos", "verify", "all")
+STEPS = ("check", "tables", "models", "training", "code", "hardware", "notebook", "upload", "videos", "verify",
+         "all")
+# The figures notebook, by itself at the root, beside the tables it reads: (repo path, dataset path).
+NOTEBOOK = ("research/beemonitor_figures.ipynb", "beemonitor_figures.ipynb")
 # The unit's build files, from the code on GitHub (the image doesn't hold them).
 # Two versions. The 2024 unit (the paper's) had the 12 MP Pi camera, its case
 # and the 2024 energy module: its bill of parts (hardware/Bill_of_Parts_2024.csv),
@@ -485,6 +489,26 @@ class Command(BaseCommand):
                                  commit_message=f"Hardware: the 2024 unit (parts list, Pi camera case) and the current unit (manual, case) ({ref})")
         self.say(f"{len(HARDWARE_FILES)} hardware files from {ref} uploaded")
 
+    # ── notebook ─────────────────────────────────────────────────────────────
+
+    def step_notebook(self):
+        """The figures notebook at the root: beside tables/ and metadata.csv it
+        reads them as they are. Refused if it names a site or a reviewer."""
+        ref = self.opts["ref"] or self.opts["code_tag"]
+        src, dest = NOTEBOOK
+        url = f"https://raw.githubusercontent.com/eai6/BeeMonitor/{ref}/{src}"
+        try:
+            with urllib.request.urlopen(url, timeout=120) as r:
+                body = r.read()
+        except Exception as e:
+            raise CommandError(f"could not fetch {url} ({e})")
+        hits = rel.scan_text(rel.notebook_text(body), rel.forbidden_terms(self.release()[2].reviewers))
+        if hits:
+            raise CommandError(f"{src} at {ref} names {sorted(set(hits))}: not uploaded")
+        self.api().upload_file(path_or_fileobj=body, path_in_repo=dest, repo_id=self.opts["repo"],
+                               repo_type="dataset", commit_message=f"The figures notebook ({ref})")
+        self.say(f"{dest} from {ref}: {len(body) / 1e6:.1f} MB uploaded")
+
     # ── upload ───────────────────────────────────────────────────────────────
 
     def step_upload(self):
@@ -562,7 +586,7 @@ class Command(BaseCommand):
         missing = [c for c in plan if c["path"] not in there]
         wrong = [c for c in plan if c["path"] in there and c["size"] and there[c["path"]] != c["size"]]
         self.say(f"{len(plan) - len(missing) - len(wrong):,} of {len(plan):,} clips on the Hub")
-        for name in ("metadata.csv", "README.md", "REPRODUCE.md",
+        for name in ("metadata.csv", "README.md", "REPRODUCE.md", NOTEBOOK[1],
                      "models/insect_detector_yolo26m/best.pt", "models/nest_detector_yolo12m/nest_detection.pt",
                      "training_data/insect_detector_yolo26m.zip",
                      "training_data/nest_detector_yolo12m.zip"):

@@ -9,15 +9,19 @@ Every figure and the precision and recall of the CV evaluation are computed from
 reproduce exactly.
 
 ```bash
-pip install "huggingface_hub>=1.0"
-hf download {{REPO}} --repo-type dataset --include "tables/*" "metadata.csv" "code/*" --local-dir beemonitor-2024
-unzip beemonitor-2024/code/*.zip    # or: git clone https://github.com/eai6/BeeMonitor && git checkout {{CODE_TAG}}
+pip install "huggingface_hub>=1.0" "numpy>=2.0" "pandas>=2.2" "scipy>=1.13" "matplotlib>=3.9" jupyterlab
+hf download {{REPO}} --repo-type dataset --include "tables/*" "metadata.csv" "beemonitor_figures.ipynb" --local-dir beemonitor-2024
+cd beemonitor-2024 && jupyter lab beemonitor_figures.ipynb    # then Run All (about 30 s)
 ```
 
-The figures notebook is `research/beemonitor_figures.ipynb` in the code. It reads
-`research/data/*.csv`: copy `beemonitor-2024/tables/*.csv` there, and `metadata.csv` as `files.csv`.
-Its column names match these tables. Sites are `Site 1` / `Site 2` here, where the notebook's copy says
-`mendels` / `natalies`.
+`beemonitor_figures.ipynb` holds the code behind every figure and table of the paper, one section per
+figure. Beside `tables/` and `metadata.csv` it reads them as they are, and it writes each figure (PNG
+and PDF) and table to `output/`. It is saved with its outputs, so it can also be read without running.
+The same notebook is `research/beemonitor_figures.ipynb` in the code.
+
+One Site 2 clip (2024-05-21 13:50) has no stored video, so it is not in `metadata.csv`: the recorded
+video figure counts 2,592 usable Site 2 clips where the paper's data has 2,593. The hours, the trips and
+every other result are the same.
 
 CV scoring: in `tables/review_events.csv` an event the reviewer `accepted` is a true positive,
 `rejected` is a false positive, and an event the reviewer added is a false negative. Trips in

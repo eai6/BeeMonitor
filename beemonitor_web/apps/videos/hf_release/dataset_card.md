@@ -73,6 +73,7 @@ The insect detector scores mAP50 0.978 and mAP50-95 0.717 on its validation fram
 | `training_data/*.zip` | Each model's training frames and labels in YOLO format, with its train/validation split |
 | `hardware/` | The field unit in two versions: the 2024 unit that recorded these videos (bill of parts, case STL files) and the current one (assembly manual, case STL files) |
 | `code/` | The source code at the paper's release ({{CODE_TAG}}) |
+| `beemonitor_figures.ipynb` | The code behind every figure and table of the paper; it runs beside `tables/` and `metadata.csv` |
 | `REPRODUCE.md` | How to reproduce the figures and the CV evaluation |
 
 Sites are Site 1 and Site 2, as in the paper. Reviewers are `reviewer_1`, `reviewer_2`, …

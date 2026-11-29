@@ -9,6 +9,7 @@ so the tests can run it on the paper's CSVs.
 from __future__ import annotations
 
 import csv
+import json
 import re
 from collections import OrderedDict
 from pathlib import Path
@@ -217,6 +218,21 @@ def scan_folder(root: Path, terms: list[str]) -> dict[str, list[str]]:
         if hits:
             found[rel] = sorted(set(hits))
     return found
+
+
+def notebook_text(raw: bytes | str) -> str:
+    """A notebook's code, text and printed output, for the name scan. Images
+    (base64) are left out: they can't name anyone, and their letters can
+    spell a short username by chance."""
+    parts = []
+    for cell in json.loads(raw).get("cells", []):
+        parts.append("".join(cell.get("source", "")))
+        for out in cell.get("outputs", []):
+            parts.append("".join(out.get("text", "")))
+            for kind, value in out.get("data", {}).items():
+                if kind.startswith("text/") or kind.endswith("json"):
+                    parts.append("".join(value) if isinstance(value, list) else json.dumps(value))
+    return "\n".join(parts)
 
 
 def render(template: str, **values) -> str:
