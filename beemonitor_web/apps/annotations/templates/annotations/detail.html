@@ -151,7 +151,8 @@
   </div>
 </div>
 
-<div class="bg-white shadow rounded-lg mb-6 overflow-hidden">
+{# No overflow-hidden: it cut off the sampling panel, which opens below the clip list. #}
+<div class="bg-white shadow rounded-lg mb-6">
   <div class="flex items-end gap-7 px-5 border-b border-gray-200" role="tablist">
     <a href="?" role="tab" aria-selected="{% if tab == 'frames' %}true{% else %}false{% endif %}"
        class="py-3 text-[15px] border-b-[3px] {% if tab == 'frames' %}border-amber-600 font-bold text-gray-900{% else %}border-transparent text-gray-600 hover:text-gray-900{% endif %}">

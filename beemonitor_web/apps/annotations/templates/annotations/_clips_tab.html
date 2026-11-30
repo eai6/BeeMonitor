@@ -109,7 +109,7 @@
             Sample{% if gpu_sampling %} &amp; label{% endif %} <span class="clip-n">all</span>
             {% if gpu_sampling %}<span class="text-[9.5px] font-bold bg-amber-100 text-amber-800 px-1.5 py-0.5 rounded-full ml-0.5">GPU</span>{% endif %} &#9662;
           </button>
-          <div id="sample-panel" class="hidden absolute right-0 top-full mt-1.5 z-30 w-96 bg-white border border-gray-200 rounded-lg shadow-xl p-4 space-y-3.5 text-left">
+          <div id="sample-panel" class="hidden absolute right-0 top-full mt-1.5 z-30 w-96 max-w-[calc(100vw-2rem)] max-h-[75vh] overflow-y-auto bg-white border border-gray-200 rounded-lg shadow-xl p-4 space-y-3.5 text-left">
             <div class="text-sm font-bold text-gray-900">Sample frames from <span class="clip-n">all</span> clips</div>
             {% if gpu_sampling %}
             {# GPU: one pass finds the frames with these classes and pre-labels them. #}
