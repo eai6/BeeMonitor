@@ -1718,7 +1718,11 @@ def _pipeline_tracker_settings(step, steps):
     """
     for s in downstream_ids(step.get("id"), steps):
         if s.get("block_type") == "track.mot":
-            return tracker_settings(s.get("config") or {})
+            settings = tracker_settings(s.get("config") or {})
+            # Applied on the web only (retrack): the worker tracks every
+            # detection, and the GPU pass must hash the same whatever it is.
+            settings.pop("min_confidence", None)
+            return settings
     return tracker_settings({})
 
 

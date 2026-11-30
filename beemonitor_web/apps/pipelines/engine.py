@@ -404,10 +404,26 @@ def _finalize_if_terminal(run, steps, status):
             from . import recount
             pk = run.pk
             transaction.on_commit(lambda: recount.queue([pk]))
+        elif _tracks_from_a_confidence(run):
+            # The worker tracked every detection it saved; the MOT node tracks
+            # only those from its confidence up (memory/86). The recount
+            # re-tracks it on the web, once this run is saved.
+            from . import recount
+            pk = run.pk
+            transaction.on_commit(lambda: recount.queue([pk]))
     if run.rerun_votes and run.status in (PipelineRun.Status.COMPLETED, PipelineRun.Status.FAILED):
         # Re-run on the GPU by Update (memory/76): its votes were cast on the
         # old tracks, so they follow by time to the new events.
         _move_rerun_votes(run)
+
+
+def _tracks_from_a_confidence(run) -> bool:
+    """Whether a BeeTrack MOT node of the run sets a confidence floor."""
+    from .executors import tracker_settings
+
+    return any(s.get("block_type") == "track.mot"
+               and (tracker_settings(s.get("config") or {}).get("min_confidence") or 0) > 0
+               for s in run.steps or [])
 
 
 def _move_rerun_votes(run):

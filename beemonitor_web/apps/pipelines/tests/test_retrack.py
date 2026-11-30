@@ -103,6 +103,28 @@ class ReplayTests(SimpleTestCase):
         self.assertEqual(p["match_distance_multiplier"], 8.0)
         self.assertNotIn("frames_old", p)
 
+    def test_a_confidence_floor_tracks_as_if_detected_at_it(self):
+        # memory/86: weak detections (a leaf at 0.2) saved beside the bee.
+        def noisy(calls):
+            return [(f, rows + ([[400, 300, 420, 320, 0.2, "yolo", "bee"]] if f % 3 == 0 else []), k)
+                    for f, rows, k in calls]
+        params = rp.tracker_params({"max_age_seconds": 3.0, "max_resurrection_seconds": 0.0})
+        detections, log = worker_files(noisy(bee_calls()))
+        everything = rp.replay(detections, FPS, HEIGHT, params, 0, 89, log)
+        floored = rp.replay(detections, FPS, HEIGHT, {**params, "min_confidence": 0.5}, 0, 89, log)
+        clean = rp.replay(*worker_files(bee_calls())[:1], FPS, HEIGHT, params, 0, 89,
+                          worker_files(bee_calls())[1])
+        self.assertGreater(len({r["track_id"] for r in everything}), 1)
+        self.assertEqual(floored, clean)
+
+    def test_the_confidence_floor_is_never_sent_to_the_gpu(self):
+        from apps.pipelines import executors
+        steps = [{"id": "d", "block_type": "detect.insects", "config": {}},
+                 {"id": "m", "block_type": "track.mot", "inputs": {"detections": "d"},
+                  "config": {"tracker": "beetrack", "beetrack_min_confidence": "0.5"}}]
+        self.assertEqual(executors.tracker_settings(steps[1]["config"])["min_confidence"], 0.5)
+        self.assertNotIn("min_confidence", executors._pipeline_tracker_settings(steps[0], steps))
+
     def test_crops_go_to_the_new_track_with_the_same_box(self):
         old = [{"track_id": 7, "frame": 3, "x1": 0, "y1": 0, "x2": 10, "y2": 10, "detected": 1},
                {"track_id": 7, "frame": 4, "x1": 0, "y1": 0, "x2": 10, "y2": 10, "detected": 0}]
@@ -205,6 +227,31 @@ class RetrackRunTests(PrimitiveBlockTestCase):
         # Settings recorded, so the run isn't re-tracked again.
         self.assertFalse(rt.needs_retrack(run))
         self.assertEqual(run.steps[2]["config"]["_gpu_mot"]["beetrack_max_age_seconds"], 3.0)
+
+    def test_a_higher_confidence_floor_re_tracks_on_the_web(self):
+        batch = uuid.uuid4()
+        run, _job = self._run(batch)
+        steps = self._steps()
+        steps[2]["config"]["beetrack_min_confidence"] = "0.95"   # above the bee's 0.9
+        self.pipeline.steps = steps
+        self.pipeline.save()
+        changes = regroup.batch_changes([run], self.pipeline)
+        self.assertEqual(changes["gpu"], [])
+        regroup.apply_pipeline(batch, self.user)
+        recount.sweep()
+        run.refresh_from_db()
+        result = run.context["m"]["result"]
+        self.assertEqual(result["retracked"]["tracks"], 0)
+        self.assertEqual(result["retracked"]["settings"]["min_confidence"], 0.95)
+        self.assertFalse(rt.needs_retrack(run))
+
+    def test_a_run_whose_node_asks_for_a_floor_is_re_tracked_after_the_gpu(self):
+        # The worker tracked every detection, so a floor on the node still
+        # needs the web replay even with nothing changed since.
+        run, _job = self._run()
+        run.steps[2]["config"]["beetrack_min_confidence"] = "0.5"
+        run.save()
+        self.assertTrue(rt.needs_retrack(run))
 
     def test_the_tube_rule_re_tracks_on_the_web_with_the_runs_tubes(self):
         batch = uuid.uuid4()

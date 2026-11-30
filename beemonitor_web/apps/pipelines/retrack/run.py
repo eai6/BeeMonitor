@@ -158,6 +158,8 @@ def _gpu_tubes(run):
 GPU_MOT_KEY = "_gpu_mot"
 # The MOT settings the web can change by re-tracking (BeeTrack's time windows).
 REPLAYABLE = ("beetrack_max_age_seconds", "beetrack_min_hits_seconds",
+              # What is tracked of the saved detections (memory/86).
+              "beetrack_min_confidence",
               # How a lost track searches (memory/71).
               "beetrack_lost_search", "beetrack_stay_in_reference",
               "beetrack_match_distance_multiplier")
@@ -174,6 +176,8 @@ def tracked_with(run):
         retracked = (run.context[sid].get("result") or {}).get("retracked")
         if retracked:
             done = dict(retracked["settings"])
+            # Re-tracked before the confidence floor existed: every detection.
+            done.setdefault("min_confidence", 0.0)
             if done.get("stay_in_reference") and "tubes" not in done:
                 # Re-tracked before the tubes were recorded: taken as the
                 # ones it counts with now, so there is no wave of re-tracks.
@@ -186,6 +190,8 @@ def tracked_with(run):
     else:
         # Unchanged since the GPU ran: its settings.
         params = {k: v for k, v in settings_of(run).items() if k not in ("lost_rules", "tubes")}
+    # The worker tracks every detection it saved, whatever the node says.
+    params["min_confidence"] = 0.0
     # Under the rules its image had: a clip tracked before memory/72 is
     # re-tracked once; one tracked since already has today's tracks.
     rules = gpu_lost_rules(run)

@@ -31,6 +31,9 @@ WORKER_DEFAULTS = {
     "iou_threshold": 0.25,
     "lost_search": "frames",
     "stay_in_reference": False,
+    # Web only (memory/86): detections below it are left out of the replay.
+    # The worker never filters, so its tracks are always made at 0.
+    "min_confidence": 0.0,
 }
 # BeeTracking.lookback_seconds.
 LOOKBACK_SECONDS = 0.5
@@ -131,11 +134,18 @@ def run_calls(calls, fps, frame_height, params, references=None):
     backfill is not read."""
     from .bee_tracker import BeeTracker
 
-    params = {k: v for k, v in params.items() if k not in ("lost_rules", "tubes")}
+    floor = float(params.get("min_confidence") or 0.0)
+    params = {k: v for k, v in params.items() if k not in ("lost_rules", "tubes", "min_confidence")}
     tracker = BeeTracker(fps=fps, bee_size=None, frame_height=frame_height,
                          references=references, **params)
     results = []
     for frame, rows, kind in calls:
+        if floor > 0:
+            # After the calls are built, so a frame whose detections are all
+            # below it is still an (empty) update, as on the worker. Equal to
+            # detecting at this confidence: NMS never lets a lower box remove a
+            # higher one, and when the detector runs depends on motion alone.
+            rows = [r for r in rows if r[4] >= floor]
         tracks = tracker.update(rows, frame)
         if kind == "lookback":
             results.append({"frame_num": frame, "tracks": tracks, "mode": "lookback"})

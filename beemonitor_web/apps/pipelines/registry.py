@@ -146,6 +146,15 @@ TRACKER_FIELDS = [
              "another tube, or nearer another tube, is a new bee, not the lost track."),
     _tf("beetrack_match_distance_multiplier", "Max jump (bee widths)", 8.0, "beetrack",
         help="The farthest a track may reach for a detection, in bee widths."),
+    # Which saved detections the tracker uses (memory/86). The detection node's
+    # confidence decides what the GPU saves; this one decides what is tracked,
+    # and changing it re-tracks on the web from detections.csv, no GPU. Web
+    # only: never sent to the worker (executors._pipeline_tracker_settings).
+    _tf("beetrack_min_confidence", "Track detections from confidence", 0.0, "beetrack",
+        help="Only detections at or above this confidence are tracked; the rest stay "
+             "saved, so it can be changed later without a new GPU run. It can't go "
+             "below the detection node's confidence, since nothing lower was saved: "
+             "set that low (around 0.1) to choose here. 0 = every saved detection."),
     # BeeTrack matches by distance, not overlap: this value is the detector's
     # duplicate-box (NMS) overlap on the worker, so changing it needs the GPU
     # (memory/69).
