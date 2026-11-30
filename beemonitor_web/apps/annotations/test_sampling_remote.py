@@ -257,3 +257,67 @@ class NoActivityStageTests(TestCase):
         self.assertIn("c2", html)
         self.assertNotIn(">c1<", html)
         self.assertIn("1 no activity", self.client.get(reverse("annotations:detail", args=[project.pk])).content.decode())
+
+
+@override_settings(**GPU)
+class BigSampleTests(TestCase):
+    """memory/87: thousands of frames from a clip — the whole clip scanned, in
+    pieces of one GPU call each; a total shared out across the clips."""
+
+    def setUp(self):
+        self.user = User.objects.create_user("b", password="x")
+        self.project = AnnotationProject.objects.create(user=self.user, name="P", classes=["bee"])
+        self.long = self.video("long", 2072.0)          # a 34-minute clip
+        self.aws = FakeAWS()
+        patch = mock.patch("boto3.client", side_effect=self.aws.client)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def video(self, title, seconds):
+        v = Video.objects.create(user=self.user, title=title, storage_key=f"u/{title}.mp4",
+                                 file_size_bytes=10_000_000, status=Video.Status.READY,
+                                 duration_seconds=seconds)
+        self.project.videos.add(v)
+        return v
+
+    def test_a_small_sample_is_one_task_as_before(self):
+        plans = sr.plan(self.long, sr.params_for(["bee"], max_frames=10))
+        self.assertEqual(len(plans), 1)
+        self.assertNotIn("piece", plans[0])
+
+    def test_a_big_sample_is_the_whole_clip_in_pieces(self):
+        plans = sr.plan(self.long, sr.params_for(["bee"], max_frames=5000, min_gap_s=0.5))
+        # At most one frame per 0.5 s of a 2,072 s clip; twice that checked.
+        self.assertEqual(sum(p["max_frames"] for p in plans), 4144)
+        self.assertEqual(len(plans), 7)                  # 8,288 candidates, 1,200 a piece
+        self.assertTrue(all(p["solo"] and p["scan_seconds"] == 0 for p in plans))
+        self.assertEqual(plans[0]["start_s"], 0.0)
+        self.assertEqual([p["end_s"] for p in plans[:-1]], [p["start_s"] for p in plans[1:]])
+        self.assertIsNone(plans[-1]["end_s"])
+        self.assertEqual(plans[0]["piece"], [1, 7])
+
+    def test_more_classes_make_smaller_pieces(self):
+        three = sr.plan(self.long, sr.params_for(["bee", "wasp", "ant"], max_frames=1000))
+        self.assertEqual(len(three), 5)                   # 2,000 candidates, 400 a piece
+
+    def test_a_total_is_shared_out_more_from_clips_that_can_give_it(self):
+        short = self.video("short", 30.0)                  # 60 frames at most
+        other = self.video("other", 2072.0)
+        self.assertEqual(sr.per_clip(5000, [short, self.long, other], 0.5), 2470)
+        self.assertEqual(sr.per_clip(5000, [short, self.long], 0.5), 4144)   # all it has
+        self.assertEqual(sr.per_clip(5000, [self.long] * 1000, 0.5), 5)
+
+    def test_sampling_in_total_queues_the_pieces_and_counts_one_clip(self):
+        self.client.force_login(self.user)
+        self.client.post(reverse("annotations:sample_frames", args=[self.project.pk]),
+                         {"video_ids": [self.long.pk], "s_classes": ["bee"],
+                          "s_frames_mode": "total", "s_total_frames": "5000",
+                          "s_min_gap_s": "0.5"})
+        tasks = FrameSamplingTask.objects.filter(video=self.long).order_by("pk")
+        self.assertEqual(tasks.count(), 7)
+        self.assertEqual(sr.project_status(self.project)["queued"], 1)
+        # Each piece is its own GPU call with its seconds and candidates.
+        self.assertEqual(sr.dispatch(), 5)                # the in-flight cap
+        clip = self.aws.payload(SamplingBatch.objects.order_by("pk").first())["clips"][0]
+        self.assertEqual((clip["start_s"], clip["candidates"], clip["max_frames"]),
+                         (0.0, 1184, 592))

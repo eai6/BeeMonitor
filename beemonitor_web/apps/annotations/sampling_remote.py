@@ -44,6 +44,17 @@ MAX_ATTEMPTS = 2
 ARCHIVED_MESSAGE = ("This clip is archived in cold storage and can't be read until it "
                     "is restored.")
 
+# A big sample (memory/87). Up to SMALL_SAMPLE frames a clip is the usual
+# pass: one stretch of the clip, SAMPLING_CANDIDATES candidates. More scans the
+# whole clip with about OVERSAMPLE times as many candidates as frames wanted
+# (not every candidate has a moving insect), cut into pieces small enough for
+# one GPU call: SAM 3 takes ~0.58 s a frame per class (memory/38 §6), so a
+# piece of 1,200 one-class candidates is ~12 minutes against a 30-minute limit.
+SMALL_SAMPLE = 30
+MAX_FRAMES_PER_CLIP = 10000
+OVERSAMPLE = 2
+PIECE_CANDIDATES = 1200
+
 
 def enabled() -> bool:
     return getattr(settings, "SAMPLING_BACKEND", "local") == "sagemaker"
@@ -57,7 +68,7 @@ def params_for(classes, max_frames=20, min_gap_s=0.5, roi="device", replace=True
     ``classes`` with the project classes its map lands on, and carries the
     model and the map (memory/57)."""
     params = {"method": METHOD, "classes": [c for c in (classes or []) if c],
-              "max_frames": max(1, min(int(max_frames), 200)),
+              "max_frames": max(1, min(int(max_frames), MAX_FRAMES_PER_CLIP)),
               "min_gap_s": float(min_gap_s), "roi": "frame" if roi == "frame" else "device",
               "replace": bool(replace),
               "scan_seconds": max(0, int(getattr(settings, "SAMPLING_SCAN_SECONDS", 60)))}
@@ -67,6 +78,64 @@ def params_for(classes, max_frames=20, min_gap_s=0.5, roi="device", replace=True
                       model_name=labeler.get("model_name") or "", class_map=class_map,
                       classes=sorted(set(class_map.values())))
     return params
+
+
+def most_frames(video, min_gap_s) -> int | None:
+    """The most frames a clip can give at ``min_gap_s`` apart, or None when
+    its length isn't known."""
+    seconds = float(getattr(video, "duration_seconds", 0) or 0)
+    return max(1, int(seconds / max(float(min_gap_s), 0.04))) if seconds > 0 else None
+
+
+def per_clip(total, videos, min_gap_s) -> int:
+    """Frames per clip for ``total`` across ``videos``: an even share, more
+    from the clips that can give more when short ones can't take theirs."""
+    videos = list(videos)
+    if not videos:
+        return 0
+    caps = sorted(most_frames(v, min_gap_s) or MAX_FRAMES_PER_CLIP for v in videos)
+    left, n = int(total), len(caps)
+    for i, cap in enumerate(caps):
+        share = -(-left // (n - i))
+        if cap >= share:
+            return min(share, MAX_FRAMES_PER_CLIP)
+        left -= cap
+    return min(caps[-1], MAX_FRAMES_PER_CLIP)
+
+
+def plan(video, params) -> list:
+    """The task params for sampling ``video``: one task as always, or — for a
+    big sample — one per piece of the clip, each its own GPU call (``solo``)
+    with its share of the frames, the candidates for them and its seconds."""
+    want = int(params.get("max_frames") or 20)
+    cap = most_frames(video, params.get("min_gap_s", 0.5))
+    if cap is not None:
+        want = min(want, cap)
+    if want <= SMALL_SAMPLE:
+        return [{**params, "max_frames": want}]
+    classes = max(1, len(params.get("classes") or []))
+    candidates = want * OVERSAMPLE
+    per_piece = max(100, PIECE_CANDIDATES // classes)
+    pieces = -(-candidates // per_piece)
+    seconds = float(getattr(video, "duration_seconds", 0) or 0)
+    if seconds <= 0:
+        pieces = 1                       # length unknown: one pass over the whole clip
+    out = []
+    for i in range(pieces):
+        frames = want // pieces + (1 if i < want % pieces else 0)
+        out.append({**params, "max_frames": frames, "candidates": -(-candidates // pieces),
+                    "scan_seconds": 0, "solo": True, "piece": [i + 1, pieces],
+                    "start_s": round(seconds * i / pieces, 3) if seconds > 0 else 0.0,
+                    "end_s": (round(seconds * (i + 1) / pieces, 3)
+                              if seconds > 0 and i + 1 < pieces else None),
+                    # Clip-equivalents of GPU work, for the estimate (quota).
+                    "units": round(-(-candidates // pieces) * classes / settings.SAMPLING_CANDIDATES, 2)})
+    return out
+
+
+def units(task_params) -> float:
+    """What a task counts as in the sampling estimate: a usual clip is 1."""
+    return float(task_params.get("units") or 1)
 
 
 def without_roi(videos) -> list:
@@ -171,9 +240,15 @@ def _clip_payload(task) -> dict | None:
     if (task.params or {}).get("roi") == "device":   # its clip, site or unit layout
         layout = layout_for_video(video)
         roi, polygon = layout["roi_override"], layout["roi_polygon"]
-    return {"task_id": task.pk, "video_blob_path": blob,
-            "max_frames": (task.params or {}).get("max_frames", 20),
+    params = task.params or {}
+    clip = {"task_id": task.pk, "video_blob_path": blob,
+            "max_frames": params.get("max_frames", 20),
             "roi": roi, "polygon": polygon}
+    if params.get("piece"):
+        # One piece of a big sample (plan): its seconds and its candidates.
+        clip.update(start_s=params.get("start_s", 0.0), end_s=params.get("end_s"),
+                    candidates=params.get("candidates"))
+    return clip
 
 
 def _invoke(batch, clips) -> None:
@@ -428,8 +503,10 @@ def collect(limit: int = 20) -> int:
             result = json.loads(body)
             batch_secs, share = shares(result)
             seconds_by_owner, clips_by_owner = {}, {}
-            owners = {pk: (uid, proj) for pk, uid, proj in FrameSamplingTask.objects.filter(
-                batch=batch).values_list("pk", "user_id", "project_id")}
+            owners, task_units, applied = {}, {}, 0
+            for pk, uid, proj, tparams in FrameSamplingTask.objects.filter(
+                    batch=batch).values_list("pk", "user_id", "project_id", "params"):
+                owners[pk], task_units[pk] = (uid, proj), units(tparams or {})
             for clip in result.get("clips") or []:
                 tid = clip.get("task_id")
                 if not _apply(batch, clip) or tid not in owners:
@@ -438,12 +515,14 @@ def collect(limit: int = 20) -> int:
                 FrameSamplingTask.objects.filter(pk=tid).update(gpu_seconds=secs)
                 owner = owners[tid]
                 seconds_by_owner[owner] = seconds_by_owner.get(owner, 0.0) + secs
-                clips_by_owner[owner] = clips_by_owner.get(owner, 0) + 1
+                clips_by_owner[owner] = clips_by_owner.get(owner, 0) + task_units[tid]
+                applied += 1
             # Clips the GPU never mentioned (shouldn't happen): back in the queue.
             _retry_or_fail_leftovers(batch)
             SamplingBatch.objects.filter(pk=batch.pk).update(
                 status=SamplingBatch.Status.COLLECTED, finished_at=timezone.now(),
-                gpu_seconds=batch_secs, clips_completed=sum(clips_by_owner.values()))
+                gpu_seconds=batch_secs,
+                clips_completed=applied)
             _charge(batch, seconds_by_owner, clips_by_owner)
             done += 1
         except Exception:
@@ -493,7 +572,9 @@ def project_status(project) -> dict:
     qs = FrameSamplingTask.objects.filter(project=project)
     latest_ids = (qs.order_by("video_id", "-created_at").distinct("video_id").values("pk")
                   if _supports_distinct_on() else None)
-    counts = {s: qs.filter(status=s).count() for s in ("queued", "processing", "failed")}
+    # By clip: a big sample is several tasks (pieces) of one clip.
+    counts = {s: qs.filter(status=s).values("video_id").distinct().count()
+              for s in ("queued", "processing", "failed")}
     empty_qs = qs.filter(status=FrameSamplingTask.Status.COMPLETED, frames_written=0)
     if latest_ids is not None:
         empty_qs = empty_qs.filter(pk__in=latest_ids)

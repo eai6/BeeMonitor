@@ -278,6 +278,7 @@ class ProjectDetailView(LoginRequiredMixin, DetailView):
         # share the footage (people.html).
         ctx["show_source"] = ctx["can_assign"]
         ctx["gpu_sampling"] = sampling_remote.enabled()
+        ctx["small_sample"] = sampling_remote.SMALL_SAMPLE
         if ctx["gpu_sampling"]:
             from . import labelers
             ctx["labeler_choices"] = labelers.with_rows(user, project)
@@ -2205,26 +2206,43 @@ class SampleFramesView(LoginRequiredMixin, View):
         if not videos:
             messages.warning(request, "Nothing to sample." + skipped)
             return redirect("annotations:detail", pk=pk)
+        # What each clip is sampled as (memory/87): one task, or a big sample
+        # cut into pieces. "In total" shares the frames out across the clips.
+        plans = {v.pk: [params] for v in videos}
         if params["method"] == sampling_remote.METHOD:
+            if (_field("frames_mode") or "") == "total":
+                try:
+                    total = max(1, int(float(_field("total_frames") or 0)))
+                except (TypeError, ValueError):
+                    total = 1
+                params["max_frames"] = sampling_remote.per_clip(
+                    min(total, sampling_remote.MAX_FRAMES_PER_CLIP * len(videos)),
+                    videos, params["min_gap_s"])
+            plans = {v.pk: sampling_remote.plan(v, params) for v in videos}
             from apps.accounts import quota
+            work = sum(sampling_remote.units(t) for ts in plans.values() for t in ts)
             try:
-                quota.check(request.user, [quota.sampling_work(len(videos))])
+                quota.check(request.user, [quota.sampling_work(work)])
             except quota.QuotaExceeded as e:
                 messages.error(request, e.message)
                 return redirect("annotations:detail", pk=pk)
         # Re-sampling a clip supersedes whatever was still queued for it.
         sampling_remote.supersede(project, [v.pk for v in videos])
         tasks = [FrameSamplingTask.objects.create(
-            user=request.user, project=project, video=video, params=params,
-        ) for video in videos]
+            user=request.user, project=project, video=video, params=task_params,
+        ) for video in videos for task_params in plans[video.pk]]
         sampling_remote.start(tasks)
 
         if params["method"] == sampling_remote.METHOD:
+            per_video = [sum(t["max_frames"] for t in ts) for ts in plans.values()]
+            pieces = sum(len(ts) for ts in plans.values() if len(ts) > 1)
             messages.info(
                 request,
                 f"Queued {len(videos)} clip(s) on the GPU to find and pre-label up to "
-                f"{params['max_frames']} frames each with {sampling_remote.labeler_note(params)}. "
-                "The first batch may wait several minutes for the GPU to start." + skipped)
+                f"{sum(per_video):,} frames ({max(per_video):,} at most from one clip) with "
+                f"{sampling_remote.labeler_note(params)}."
+                + (f" Long clips are scanned whole, in {pieces} pieces." if pieces else "")
+                + " The first batch may wait several minutes for the GPU to start." + skipped)
         else:
             how = (f"the {params['max_frames']} most active frame(s), at least "
                    f"{params['min_gap_s']:g}s apart,"

@@ -84,6 +84,28 @@ def test_batch_writes_moving_frames_and_isolates_a_bad_clip(clips):
     assert put.call_args.kwargs["Key"] == "sampling-results/b1.json"
 
 
+def test_a_piece_of_a_big_sample_runs_in_two_passes(clips, monkeypatch):
+    """memory/87: one piece carries its seconds and candidates; past HOLD_MAX
+    the frames come back already encoded and are uploaded as they are."""
+    from beemonitor.processing import sample_label as sl
+
+    monkeypatch.setattr(sl, "HOLD_MAX", 4)
+    storage = FakeStorage(clips)
+    pipeline = mock.Mock(_storage=storage)
+    payload = {"task": "sample_label", "batch_id": "b2", "classes": ["bee"], "candidates": 10,
+               "min_gap_s": 0.2, "scan_seconds": 0,
+               "clips": [{"task_id": 9, "video_blob_path": "users/1/devices/2/2026/07/a.mp4",
+                          "max_frames": 6, "candidates": 12, "start_s": 1.6, "end_s": 4.0}]}
+    with mock.patch("beemonitor.detection.sam3_detector.Sam3Detector", FakeSam3):
+        out = inference._sample_label_batch(payload, pipeline)
+    clip = out["clips"][0]
+    assert "error" not in clip and clip["frames"]
+    assert all(40 <= f["n"] < 100 for f in clip["frames"])       # inside the piece
+    assert clip["total_frames"] == 60 and clip["candidates"] <= 12
+    for f in clip["frames"]:
+        assert storage.uploaded[f["key"]] > 0 and (f["w"], f["h"]) == (640, 360)
+
+
 def test_a_sample_label_payload_needs_no_single_video():
     body = json.dumps({"task": "sample_label", "batch_id": "b", "clips": [{}]})
     assert inference.input_fn(body, "application/json")["task"] == "sample_label"

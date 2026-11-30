@@ -731,21 +731,29 @@ def _sample_label_run(payload, pipeline, detect_fn, candidates, min_gap_s, start
                 t_dl = time.time()
                 # scan_seconds: motion is scored on one stretch of that
                 # length, the same stretch for the same clip every time.
+                # A big sample (memory/87) comes as pieces of the clip: each
+                # carries its own range and candidate count.
+                piece = ((float(clip["start_s"]), clip.get("end_s"))
+                         if clip.get("start_s") is not None else None)
                 out = sl.sample_label_clip(
                     tmp.name, detect_fn, max_frames=int(clip.get("max_frames", 20)),
-                    candidates=candidates, min_gap_s=min_gap_s,
+                    candidates=int(clip.get("candidates") or candidates), min_gap_s=min_gap_s,
                     roi=clip.get("roi"), polygon=clip.get("polygon"),
-                    window_s=payload.get("scan_seconds"), seed=blob)
+                    window_s=payload.get("scan_seconds"), seed=blob, range_s=piece)
             t_scan = time.time()
             prefix = f"frames/{blob.replace('/', '_')}"
             for pick in out["picks"]:
-                ok, buf = cv2.imencode(".jpg", pick["frame"], [cv2.IMWRITE_JPEG_QUALITY, 85])
-                if not ok:
-                    continue
+                if pick.get("jpeg") is not None:     # two-pass: already encoded
+                    data, h, w = pick["jpeg"], pick["h"], pick["w"]
+                else:
+                    ok, buf = cv2.imencode(".jpg", pick["frame"], [cv2.IMWRITE_JPEG_QUALITY, 85])
+                    if not ok:
+                        continue
+                    data = buf.tobytes()
+                    h, w = pick["frame"].shape[:2]
                 key = f"{prefix}/f{pick['n']:06d}.jpg"
-                storage.upload_stream("processed", key, io.BytesIO(buf.tobytes()),
+                storage.upload_stream("processed", key, io.BytesIO(data),
                                       content_type="image/jpeg")
-                h, w = pick["frame"].shape[:2]
                 res["frames"].append({"n": pick["n"], "key": key, "w": w, "h": h,
                                       "boxes": pick["boxes"]})
             res.update(motion=out["motion"], candidates=out["candidates"],

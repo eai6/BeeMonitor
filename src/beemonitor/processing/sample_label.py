@@ -106,10 +106,49 @@ def scan_window(total_frames: int, fps: float, window_s: Optional[float], seed: 
     return int(fraction * (total_frames - length)), length
 
 
+def _seek(cap, path, start):
+    """``cap`` at frame ``start``, by seeking, else by stepping there (a missed
+    seek would shift every frame number). Returns the capture to read from."""
+    import cv2
+
+    if not start:
+        return cap
+    cap.set(cv2.CAP_PROP_POS_FRAMES, start)
+    if int(cap.get(cv2.CAP_PROP_POS_FRAMES) or 0) != start:
+        cap.release()
+        cap = _open(path)
+        for _ in range(start):
+            if not cap.grab():
+                break
+    return cap
+
+
+def frames_at(path: str, numbers: Iterable[int]):
+    """Yield ``(n, frame)`` for these frame numbers, in order, decoding the
+    clip once from the first of them and keeping one frame at a time."""
+    wanted = sorted(set(int(n) for n in numbers))
+    if not wanted:
+        return
+    cap = _seek(_open(path), path, wanted[0])
+    try:
+        n, i = wanted[0], 0
+        while i < len(wanted):
+            if not cap.grab():
+                break
+            if n == wanted[i]:
+                ok, frame = cap.retrieve()
+                if ok:
+                    yield n, frame
+                i += 1
+            n += 1
+    finally:
+        cap.release()
+
+
 def scan_clip(path: str, *, candidates: int = 30, spread: Optional[int] = None,
               min_gap_s: float = 0.5, roi=None, polygon=None,
               cfg: MotionConfig = MotionConfig(), window_s: Optional[float] = None,
-              seed: str = "") -> ClipScan:
+              seed: str = "", range_s: Optional[tuple] = None, hold: bool = True) -> ClipScan:
     """Decode once; score motion per frame; keep candidate frames in memory.
 
     The clip is cut into ``min_gap_s`` windows and each window offers its
@@ -123,22 +162,24 @@ def scan_clip(path: str, *, candidates: int = 30, spread: Optional[int] = None,
     ``window_s`` scans only that long a stretch (see ``scan_window``): decoding
     is the whole cost, so a 1-minute window costs a tenth of a 10-minute clip.
     Frame numbers stay the clip's own; ``scores`` cover the window.
+
+    ``range_s`` = ``(start, end)`` seconds scans exactly that piece instead (a
+    big sample is cut into pieces, one GPU call each). ``hold=False`` keeps no
+    frames: candidates carry ``frame=None``, for ``frames_at`` to decode later,
+    so thousands of candidates cost no memory.
     """
     import cv2
 
     cap = _open(path)
     fps = cap.get(cv2.CAP_PROP_FPS) or 25.0
     total_hint = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
-    start, length = scan_window(total_hint, fps, window_s, seed)
-    if start:
-        cap.set(cv2.CAP_PROP_POS_FRAMES, start)
-        if int(cap.get(cv2.CAP_PROP_POS_FRAMES) or 0) != start:
-            # The seek missed: step there instead, so frame numbers stay exact.
-            cap.release()
-            cap = _open(path)
-            for _ in range(start):
-                if not cap.grab():
-                    break
+    if range_s is not None:
+        start = max(0, int(round(float(range_s[0]) * fps)))
+        end = int(round(float(range_s[1]) * fps)) if range_s[1] is not None else None
+        length = None if end is None or (total_hint and end >= total_hint) else max(1, end - start)
+    else:
+        start, length = scan_window(total_hint, fps, window_s, seed)
+    cap = _seek(cap, path, start)
     span = length if length is not None else max(0, total_hint - start)
     warmup = start + int(round(fps * cfg.warmup_s))
     spread = (candidates + 3) // 4 if spread is None else spread
@@ -219,8 +260,9 @@ def scan_clip(path: str, *, candidates: int = 30, spread: Optional[int] = None,
             scores.append(score)
             blob_log.append(blobs)
 
+            kept_frame = frame if hold else None
             if n in spread_at:
-                held[n] = Candidate(n, score, frame, blobs)
+                held[n] = Candidate(n, score, kept_frame, blobs)
             if n >= warmup and (n - warmup) % gap == 0:
                 close_window()
                 best = None
@@ -228,7 +270,7 @@ def scan_clip(path: str, *, candidates: int = 30, spread: Optional[int] = None,
                 if best is not None and best[1] not in spread_at:
                     held.pop(best[1], None)
                 best = (score, n)
-                held.setdefault(n, Candidate(n, score, frame, blobs))
+                held.setdefault(n, Candidate(n, score, kept_frame, blobs))
             n += 1
         close_window()
     finally:
@@ -318,32 +360,73 @@ def motion_profile(scores: Sequence[int], picks: Sequence[int], buckets: int = 6
             "picked": sorted({p // size for p in picks}), "frames": total}
 
 
+# Up to this many candidates are held in memory at full resolution, as
+# always. More (a big sample) take two passes: score motion holding nothing,
+# then decode only the candidates, detect them a batch at a time, and keep the
+# frames that had moving insects as JPEGs (~0.3 MB, not ~6 MB, each).
+HOLD_MAX = 60
+DETECT_BATCH = 16
+
+
+def _encode(frame):
+    import cv2
+
+    ok, buf = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 85])
+    return buf.tobytes() if ok else None
+
+
 def sample_label_clip(path: str, detect_fn: Callable[[List[np.ndarray]], List[List[dict]]], *,
                       max_frames: int = 20, candidates: int = 30, min_gap_s: float = 0.5,
                       roi=None, polygon=None, cfg: MotionConfig = MotionConfig(),
-                      window_s: Optional[float] = None, seed: str = "") -> dict:
+                      window_s: Optional[float] = None, seed: str = "",
+                      range_s: Optional[tuple] = None) -> dict:
     """Scan, detect on candidates, keep the top ``max_frames`` with moving detections.
 
     Returns ``{fps, width, height, frames, candidates, picks: [{n, frame, boxes}],
-    motion}``. ``frame`` is the full-resolution image for the caller to encode.
-    A clip where nothing detected moves returns no picks (an empty trigger).
+    motion}``. ``frame`` is the full-resolution image for the caller to encode;
+    with more than ``HOLD_MAX`` candidates a pick carries ``jpeg`` (bytes),
+    ``w`` and ``h`` instead. A clip where nothing detected moves returns no
+    picks (an empty trigger).
     """
+    two_pass = candidates > HOLD_MAX
     scan = scan_clip(path, candidates=candidates, min_gap_s=min_gap_s, roi=roi,
-                     polygon=polygon, cfg=cfg, window_s=window_s, seed=seed)
-    frames = [c.frame for c in scan.candidates]
-    detections = detect_fn(frames) if frames else []
+                     polygon=polygon, cfg=cfg, window_s=window_s, seed=seed,
+                     range_s=range_s, hold=not two_pass)
     kept, ranked = {}, []
-    for cand, boxes in zip(scan.candidates, detections):
-        moving = moving_detections(boxes or [], cand.near or cand.blobs)
-        if moving:
-            kept[cand.n] = (cand, moving)
-            ranked.append((sum(float(b.get("confidence") or 0.5) for b in moving), cand.n))
+
+    def judge(cands, frames):
+        for cand, frame, boxes in zip(cands, frames, detect_fn(frames) if frames else []):
+            moving = moving_detections(boxes or [], cand.near or cand.blobs)
+            if moving:
+                kept[cand.n] = (cand, moving, _encode(frame) if two_pass else frame,
+                                frame.shape[:2])
+                ranked.append((sum(float(b.get("confidence") or 0.5) for b in moving), cand.n))
+
+    if two_pass:
+        by_n = {c.n: c for c in scan.candidates}
+        batch, frames = [], []
+        for n, frame in frames_at(path, by_n):
+            batch.append(by_n[n])
+            frames.append(frame)
+            if len(frames) >= DETECT_BATCH:
+                judge(batch, frames)
+                batch, frames = [], []
+        judge(batch, frames)
+    else:
+        judge(scan.candidates, [c.frame for c in scan.candidates])
     gap = max(1, int(round(min_gap_s * scan.fps)))
     picked = pick_frames(ranked, max_frames, gap)
+
+    def pick(n):
+        _cand, boxes, image, (h, w) = kept[n]
+        if two_pass:
+            return {"n": n, "jpeg": image, "w": w, "h": h, "boxes": boxes}
+        return {"n": n, "frame": image, "boxes": boxes}
+
     return {
         "fps": scan.fps, "width": scan.width, "height": scan.height,
         "frames": scan.frames, "candidates": len(scan.candidates),
-        "picks": [{"n": n, "frame": kept[n][0].frame, "boxes": kept[n][1]} for n in picked],
+        "picks": [pick(n) for n in picked if kept[n][2] is not None],
         "motion": {**motion_profile(scan.scores, [n - scan.start for n in picked]),
                    "start": scan.start},
     }

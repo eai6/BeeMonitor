@@ -137,6 +137,31 @@
               </label>
             </fieldset>
             {% endif %}
+            {% if gpu_sampling %}
+            {# memory/87: how many frames, in total across the clips or per clip. #}
+            <div class="space-y-1.5">
+              <div class="text-[10.5px] font-semibold text-gray-500 uppercase tracking-wide">How many frames</div>
+              <div class="flex gap-1.5">
+                <label class="flex-1 flex items-center gap-1.5 px-2 py-1 rounded border border-gray-200 has-[:checked]:border-amber-600 has-[:checked]:bg-amber-50 text-xs">
+                  <input type="radio" name="s_frames_mode" value="clip" checked> Per clip</label>
+                <label class="flex-1 flex items-center gap-1.5 px-2 py-1 rounded border border-gray-200 has-[:checked]:border-amber-600 has-[:checked]:bg-amber-50 text-xs">
+                  <input type="radio" name="s_frames_mode" value="total"> In total</label>
+              </div>
+              <div id="s-per-clip" class="flex items-center gap-1.5">
+                <button type="button" class="s-count px-3 py-0.5 rounded-full border border-gray-300 text-xs" data-n="10">10</button>
+                <button type="button" class="s-count px-3 py-0.5 rounded-full border border-gray-300 text-xs" data-n="20">20</button>
+                <button type="button" class="s-count px-3 py-0.5 rounded-full border border-gray-300 text-xs" data-n="100">100</button>
+                <input type="number" name="s_max_frames" id="s-max-frames" value="20" min="1" max="10000"
+                       aria-label="Frames per clip" class="w-20 border border-gray-300 rounded px-2 py-1 text-xs">
+              </div>
+              <div id="s-total" class="hidden flex items-center gap-1.5 text-xs text-gray-700">
+                <input type="number" name="s_total_frames" id="s-total-frames" value="5000" min="1" max="1000000"
+                       aria-label="Frames in total" class="w-24 border border-gray-300 rounded px-2 py-1 text-xs">
+                frames across <span class="clip-n">all</span> clips
+              </div>
+              <p id="s-frames-note" class="text-[11px] text-gray-500"></p>
+            </div>
+            {% else %}
             <div class="space-y-1.5">
               <div class="text-[10.5px] font-semibold text-gray-500 uppercase tracking-wide">Frames per clip</div>
               <div class="flex items-center gap-1.5">
@@ -147,9 +172,11 @@
                        aria-label="Frames per clip" class="w-20 border border-gray-300 rounded px-2 py-1 text-xs">
               </div>
             </div>
+            {% endif %}
             <div id="s-motion-opts" class="grid grid-cols-2 gap-2.5">
               <label class="text-xs text-gray-600">At least apart
                 <select name="s_min_gap_s" class="mt-1 w-full border border-gray-300 rounded px-1.5 py-1 text-xs">
+                  {% if gpu_sampling %}<option value="0.25">0.25 second</option>{% endif %}
                   <option value="0.5">0.5 second</option>
                   <option value="1" selected>1 second</option>
                   <option value="2">2 seconds</option>
@@ -204,11 +231,32 @@
               b.classList.toggle('border-amber-600', on); b.classList.toggle('bg-amber-50', on);
               b.classList.toggle('font-semibold', on);
             });
-            var frames = selectedClips() * (+count.value || 0);
+            var clips = selectedClips();
+            var perClip = +count.value || 0;
             var classes = wrap.querySelectorAll('.s-class:checked').length;
-            document.getElementById('s-estimate').textContent = {% if gpu_sampling %}
-              'Up to ' + frames.toLocaleString() + ' frames · GPU · ' + classes + ' class' + (classes === 1 ? '' : 'es'){% else %}
-              'Up to ' + frames.toLocaleString() + ' frames · no GPU'{% endif %};
+            {% if gpu_sampling %}
+            var totalMode = (wrap.querySelector('input[name="s_frames_mode"]:checked') || {}).value === 'total';
+            document.getElementById('s-per-clip').classList.toggle('hidden', totalMode);
+            document.getElementById('s-total').classList.toggle('hidden', !totalMode);
+            if (totalMode) perClip = Math.ceil((+document.getElementById('s-total-frames').value || 0) / Math.max(clips, 1));
+            perClip = Math.min(perClip, 10000);
+            var frames = clips * perClip;
+            // Big samples scan the whole clip, checking ~2 frames per frame
+            // wanted with SAM 3 (~0.58 s a frame per class).
+            var big = perClip > {{ small_sample|default:30 }};
+            var hours = big ? frames * 2 * Math.max(classes, 1) * 0.58 / 3600 : 0;
+            document.getElementById('s-frames-note').textContent =
+              (totalMode ? '≈ ' + perClip.toLocaleString() + ' per clip. ' : '') +
+              (big ? 'The whole clip is scanned, in pieces; a clip gives at most one frame per gap of its length, and fewer where nothing moves.'
+                   : 'One stretch of each clip is scanned for its busiest moments.');
+            document.getElementById('s-estimate').textContent =
+              'Up to ' + frames.toLocaleString() + ' frames · GPU · ' + classes + ' class' + (classes === 1 ? '' : 'es') +
+              (big ? ' · ≈ ' + hours.toFixed(1) + ' GPU-h' : '');
+            {% else %}
+            var frames = clips * perClip;
+            document.getElementById('s-estimate').textContent =
+              'Up to ' + frames.toLocaleString() + ' frames · no GPU';
+            {% endif %}
           }
           toggle.addEventListener('click', function () {
             var open = panel.classList.toggle('hidden') === false;
@@ -223,6 +271,8 @@
           });
           wrap.addEventListener('change', sync);
           count.addEventListener('input', sync);
+          var totalBox = document.getElementById('s-total-frames');
+          if (totalBox) totalBox.addEventListener('input', sync);
         })();
         </script>
         {% endif %}

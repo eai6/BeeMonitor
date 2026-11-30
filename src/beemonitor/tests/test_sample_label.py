@@ -198,3 +198,42 @@ def test_a_window_scans_only_its_stretch_and_keeps_clip_frame_numbers(clip_dir):
     assert res["picks"] and all(start <= pk["n"] < start + length for pk in res["picks"])
     for pk in res["picks"]:
         assert abs(int(pk["frame"][H - 14, W - 14].mean()) - pk["n"] % 250) <= 6
+
+
+def test_two_passes_pick_the_same_frames_holding_none(clip_dir, monkeypatch):
+    """memory/87: a big sample scores motion holding no frames, then decodes
+    only the candidates. Same picks as holding them; each comes back as a JPEG
+    of the right frame."""
+    p = os.path.join(clip_dir, "bee.avi")
+    _write(p)
+    held = sl.sample_label_clip(p, detect_dark, max_frames=6, candidates=12, min_gap_s=0.2)
+    monkeypatch.setattr(sl, "HOLD_MAX", 4)
+    monkeypatch.setattr(sl, "DETECT_BATCH", 5)
+    two = sl.sample_label_clip(p, detect_dark, max_frames=6, candidates=12, min_gap_s=0.2)
+    assert [pk["n"] for pk in two["picks"]] == [pk["n"] for pk in held["picks"]]
+    assert [pk["boxes"] for pk in two["picks"]] == [pk["boxes"] for pk in held["picks"]]
+    for pk in two["picks"]:
+        assert "frame" not in pk and (pk["w"], pk["h"]) == (W, H)
+        img = cv2.imdecode(np.frombuffer(pk["jpeg"], np.uint8), cv2.IMREAD_COLOR)
+        assert abs(int(img[H - 14, W - 14].mean()) - pk["n"] % 250) <= 8
+
+
+def test_a_piece_scans_only_its_seconds(clip_dir):
+    p = os.path.join(clip_dir, "bee.avi")
+    _write(p, n=250)
+    res = sl.sample_label_clip(p, detect_dark, max_frames=4, candidates=8, min_gap_s=0.2,
+                               range_s=(1.6, 4.0))
+    assert res["frames"] == 60 and res["motion"]["start"] == 40
+    assert res["picks"] and all(40 <= pk["n"] < 100 for pk in res["picks"])
+    # The last piece runs to the clip's end.
+    tail = sl.scan_clip(p, candidates=4, range_s=(8.0, None))
+    assert tail.start == 200 and tail.frames == 50
+
+
+def test_frames_at_decodes_only_those_frames_in_order(clip_dir):
+    p = os.path.join(clip_dir, "bee.avi")
+    _write(p)
+    got = list(sl.frames_at(p, [90, 12, 40]))
+    assert [n for n, _f in got] == [12, 40, 90]
+    for n, f in got:
+        assert abs(int(f[H - 14, W - 14].mean()) - n % 250) <= 6
