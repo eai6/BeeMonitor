@@ -318,7 +318,11 @@ def primitive_csv(runs, kind, reviewed=None):
         start = timing.clip_start(video)
         provenance = _provenance({"video": video, "title": video.title or f"Video {video.pk}"})
         from .review import added_rows, event_summaries
-        reviews = event_summaries(run) if kind == "events" else None
+        if kind == "events":
+            reviews = event_summaries(run)
+        else:
+            from .interaction_review import summaries as interaction_summaries
+            reviews = interaction_summaries(run)
         rows = [r for out in outputs for r in (out.get("rows") or [])]
         for out in [{"rows": rows}]:
             for row in tracks.primitive_with_identity(

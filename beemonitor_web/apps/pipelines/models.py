@@ -438,6 +438,49 @@ class TripReview(models.Model):
         return f"{self.user} {self.verdict} trip from {self.exit_key}"
 
 
+class InteractionReview(models.Model):
+    """One call on one detected interaction (memory/88): is it real, and were
+    its start and end right.
+
+    Like ``EventReview`` the interaction is identified by itself and its
+    fields are copied here, so a recount that removes it keeps the call. A
+    reviewer's corrected start or end (``true_start_frame`` /
+    ``true_end_frame``; null = the detected one was right) is review data only:
+    the detected interaction, its counts and durations never change.
+    """
+
+    class Verdict(models.TextChoices):
+        ACCEPTED = "accepted", "Accepted"
+        REJECTED = "rejected", "Rejected"
+
+    run = models.ForeignKey(PipelineRun, on_delete=models.CASCADE,
+                            related_name="interaction_reviews")
+    interaction_key = models.CharField(max_length=200)
+    relation = models.CharField(max_length=16)
+    partner = models.CharField(max_length=100, blank=True)   # the "with" column
+    track_id = models.CharField(max_length=32, blank=True)
+    start_frame = models.IntegerField(null=True, blank=True)
+    end_frame = models.IntegerField(null=True, blank=True)
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE,
+                             related_name="interaction_reviews")
+    verdict = models.CharField(max_length=16, choices=Verdict.choices)
+    reason = models.CharField(max_length=40, blank=True)
+    true_start_frame = models.IntegerField(null=True, blank=True)
+    true_end_frame = models.IntegerField(null=True, blank=True)
+    # The clip's frame rate when the call was made: the metrics give errors in
+    # seconds without reading every run.
+    fps = models.FloatField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        unique_together = ("run", "interaction_key", "user")
+        indexes = [models.Index(fields=["run", "interaction_key"], name="irev_run_key")]
+
+    def __str__(self):
+        return f"{self.user} {self.verdict} {self.interaction_key}"
+
+
 class ClipReview(models.Model):
     """A reviewer watched this clip and is done with it (memory/62): its events
     are called and anything missed was added. The only way a clip with no

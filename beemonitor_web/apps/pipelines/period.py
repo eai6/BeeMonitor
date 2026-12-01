@@ -291,6 +291,33 @@ def clip_events(clip, user=None):
     return out
 
 
+def clip_interactions(clip, user=None):
+    """A gathered clip's interactions for the review page (memory/88):
+    ``{key, start, end (frames), t (s from period start of the start), clock,
+    track_id, with, relation, species, call}``; ``call`` as
+    ``interaction_review.current_calls``."""
+    from . import interaction_review, primitives
+
+    run, fps = clip["run"], clip["fps"]
+    calls = interaction_review.current_calls(run, user)
+    out = []
+    for raw in interaction_review.interaction_rows(run):
+        r = primitives.normalize_interaction(raw)
+        try:
+            start, end = int(r["start_frame"]), int(r["end_frame"])
+        except (TypeError, ValueError, KeyError):
+            continue
+        key = interaction_review.interaction_key(r)
+        sec = start / fps if fps else 0.0
+        out.append({
+            "key": key, "start": start, "end": end, "t": round(clip["offset"] + sec, 3),
+            "clock": (clip["start"] + timedelta(seconds=sec)).isoformat(timespec="milliseconds"),
+            "track_id": r.get("track_id"), "with": str(r.get("with") if r.get("with") is not None else ""),
+            "relation": r.get("relation") or "", "call": calls.get(key)})
+    out.sort(key=lambda x: x["t"])
+    return out
+
+
 def added_events(clip, rows):
     """A gathered clip's added events (``review.added_rows``) on the period's
     axis, in the shape of ``clip_events``, so a trip can start or end on one."""

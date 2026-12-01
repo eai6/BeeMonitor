@@ -66,6 +66,11 @@
 
   function paintProgress() {
     var el = $('[data-pr-progress]');
+    if (typeof mode !== 'undefined' && mode === 'interactions') {
+      var ins = allInteractions(), inDone = ins.filter(function (it) { return it.x.call; }).length;
+      el.textContent = ins.length + ' interactions · ' + inDone + ' reviewed · ' + (ins.length - inDone) + ' to go';
+      return;
+    }
     if (typeof mode !== 'undefined' && mode === 'events') {
       var evs = shownEvents(), evDone = evs.filter(function (x) { return eventCall(x.e); }).length;
       el.textContent = evs.length + ' events · ' + evDone + ' reviewed · ' + (evs.length - evDone) + ' to go';
@@ -715,11 +720,304 @@
     $$('[data-pr-action]').forEach(function (b) { paintButton(b, b.getAttribute('data-pr-action') === evr.action); });
   }
 
-  // ── Events or trips ──────────────────────────────────────────────────────
+  // ── Interaction review (memory/88) ───────────────────────────────────────
+  // Each of the day's interactions in turn: Yes / No (with a reason), and for
+  // a real one whether its start and end were right — Right, Set here (the
+  // frame on screen), or drag that end on the strip. Review data only.
+  var IREASONS = ['not an interaction', 'wrong tube or insect', 'wrong track', "can't tell"];
+  var ir = {on: false, i: 0, list: [], drag: null, win: null};
+  function allInteractions() {
+    var out = [];
+    P.clips.forEach(function (c, ci) {
+      if (!c.can_review) return;
+      (c.interactions || []).forEach(function (x) { out.push({c: ci, x: x}); });
+    });
+    out.sort(function (a, b) { return a.x.t - b.x.t; });
+    return out;
+  }
+  // Time into the clip, as on the clip page (the clip's own clock is in the title).
+  function iClock(c, frame) {
+    var sec = frame / c.fps, m = Math.floor(sec / 60);
+    return String(m).padStart(2, '0') + ':' + (sec - m * 60).toFixed(2).padStart(5, '0');
+  }
+  function iTrue(x) {
+    var k = x.call || {};
+    return [k.true_start != null ? k.true_start : x.start, k.true_end != null ? k.true_end : x.end];
+  }
+  function iOff(c, frames) {
+    var s = frames / c.fps;
+    return (s >= 0 ? '+' : '−') + Math.abs(s).toFixed(2) + ' s';
+  }
+  function iWith(x) { return x.relation === 'in_reference' ? 'in tube ' + tube(x.with) : 'near track ' + x.with; }
+  function iFrameNow(ci) {
+    var c = P.clips[ci];
+    return cur === ci && ov ? ov.frame() : Math.round(video.currentTime * c.fps);
+  }
+  function iButton(label, on, color, fn) {
+    var b = document.createElement('button');
+    b.type = 'button';
+    b.textContent = label;
+    b.setAttribute('aria-pressed', on ? 'true' : 'false');
+    var C = {red: ['bg-red-700 border-red-700 text-white', 'bg-white border-red-300 text-red-800'],
+             gray: ['bg-gray-700 border-gray-700 text-white', 'bg-white border-gray-300 text-gray-800'],
+             blue: ['bg-blue-700 border-blue-700 text-white', 'bg-white border-blue-300 text-blue-800']}[color];
+    b.className = 'h-10 px-3 rounded border font-semibold ' + (on ? C[0] : C[1]);
+    b.addEventListener('click', fn);
+    return b;
+  }
+  function iVote(verdict, extra, advance) {
+    var it = ir.list[ir.i];
+    if (!it) return Promise.resolve();
+    extra = extra || {};
+    return post(P.clips[it.c].ireview_url, {interaction_key: it.x.key, verdict: verdict,
+      reason: extra.reason || '', true_start_frame: extra.true_start, true_end_frame: extra.true_end})
+      .then(function (d) {
+        it.x.call = d.call;
+        paintProgress();
+        if (advance && ir.i + 1 < ir.list.length) interGo(ir.i + 1);
+        else interGo(ir.i, true, true);
+      }).catch(function (err) { status.textContent = String(err.message || err); interPaint(); });
+  }
+  function setEnd(which, frame) {
+    var it = ir.list[ir.i];
+    if (!it) return;
+    var t = iTrue(it.x);
+    if (which === 'start') t[0] = frame; else t[1] = frame;
+    if (t[0] > t[1]) { status.textContent = 'The start must come before the end.'; return; }
+    iVote('accepted', {true_start: t[0], true_end: t[1]});
+  }
+  function interPlay() {
+    var it = ir.list[ir.i];
+    if (!it) return;
+    var c = P.clips[it.x ? it.c : 0], t = iTrue(it.x);
+    var from = Math.max(0, Math.min(it.x.start, t[0]) - Math.round(c.fps));
+    var to = Math.max(it.x.end, t[1]) + Math.round(c.fps);
+    tp.on = false;
+    ir.stopAt = {c: it.c, frame: to};
+    $('[data-pr-inter-now]').textContent = 'Playing it, 1 s either side.';
+    loadClip(it.c, from, true).then(function () {
+      if (ov) ov.focus(it.x.track_id != null && it.x.track_id !== '' ? Number(it.x.track_id) : null);
+    });
+  }
+  function interPaint(live) {
+    var it = ir.list[ir.i];
+    if (!it) return;
+    var x = it.x, c = P.clips[it.c], k = x.call || {}, t = live || iTrue(x);
+    var callEl = $('[data-pr-inter-call]');
+    callEl.hidden = !k.verdict;
+    callEl.textContent = k.verdict ? 'Already reviewed: ' + (k.verdict === 'accepted' ? 'real' : 'not right') +
+      (k.reason ? ' (' + k.reason + ')' : '') + (k.by ? ' · ' + k.by : '') + '. Vote again to change it.' : '';
+    $('[data-pr-inter-yes]').setAttribute('aria-pressed', k.verdict === 'accepted' ? 'true' : 'false');
+    $('[data-pr-inter-no]').setAttribute('aria-pressed', k.verdict === 'rejected' ? 'true' : 'false');
+    var reasons = $('[data-pr-inter-reasons]');
+    reasons.hidden = k.verdict !== 'rejected';
+    reasons.innerHTML = '';
+    IREASONS.forEach(function (why) {
+      reasons.appendChild(iButton(why, k.reason === why, 'red', function () {
+        iVote('rejected', {reason: k.reason === why ? '' : why});
+      }));
+    });
+    $('[data-pr-inter-ends]').hidden = k.verdict !== 'accepted';
+    ['start', 'end'].forEach(function (which) {
+      var row = $('[data-pr-inter-end="' + which + '"]'), i = which === 'start' ? 0 : 1;
+      var detected = i ? x.end : x.start, fixed = k['true_' + which];
+      row.innerHTML = '';
+      var name = document.createElement('span');
+      name.className = 'w-10 font-semibold text-gray-900';
+      name.textContent = i ? 'End' : 'Start';
+      var at = document.createElement('button');
+      at.type = 'button';
+      at.className = 'font-mono text-amber-800 underline min-h-[40px]';
+      at.textContent = iClock(c, fixed != null ? fixed : detected);
+      at.title = 'Jump to the ' + which;
+      at.addEventListener('click', function () { loadClip(it.c, fixed != null ? fixed : detected, false); });
+      row.appendChild(name); row.appendChild(at);
+      row.appendChild(iButton('Right', fixed == null, 'gray', function () {
+        var tt = iTrue(x), o = {true_start: tt[0], true_end: tt[1]};
+        o['true_' + which] = null;
+        iVote('accepted', o);
+      }));
+      row.appendChild(iButton('Set here', fixed != null, 'blue', function () { setEnd(which, iFrameNow(it.c)); }));
+      if (fixed != null) {
+        var off = document.createElement('span');
+        off.className = 'text-blue-800';
+        off.textContent = 'was ' + iClock(c, detected) + ' (' + iOff(c, fixed - detected) + ')';
+        row.appendChild(off);
+      }
+    });
+    // The strip.
+    if (!ir.win || !ir.drag) {
+      var pad = Math.max(Math.round(1.5 * c.fps), Math.round((x.end - x.start) * 0.5));
+      var lo = Math.max(0, Math.min(x.start, t[0]) - pad), hi = Math.max(x.end, t[1]) + pad;
+      if (c.duration) hi = Math.min(hi, Math.floor(c.duration * c.fps));
+      ir.win = [lo, Math.max(hi, lo + 1)];
+    }
+    var pct = function (f) { return (100 * (f - ir.win[0]) / (ir.win[1] - ir.win[0])) + '%'; };
+    var det = $('[data-pr-istrip-detected]'), tru = $('[data-pr-istrip-true]');
+    det.style.left = pct(x.start); det.style.width = 'calc(' + pct(x.end + 1) + ' - ' + pct(x.start) + ')';
+    tru.style.left = pct(t[0]); tru.style.width = 'calc(' + pct(t[1] + 1) + ' - ' + pct(t[0]) + ')';
+    tru.style.display = k.verdict === 'rejected' ? 'none' : '';
+    $('[data-pr-ihandle="start"]').style.left = pct(t[0]);
+    $('[data-pr-ihandle="end"]').style.left = pct(t[1] + 1);
+    $('[data-pr-istrip-from]').textContent = iClock(c, ir.win[0]);
+    $('[data-pr-istrip-to]').textContent = iClock(c, ir.win[1]);
+    var notes = [];
+    if (t[0] !== x.start) notes.push('start ' + iClock(c, t[0]) + ' (' + iOff(c, t[0] - x.start) + ')');
+    if (t[1] !== x.end) notes.push('end ' + iClock(c, t[1]) + ' (' + iOff(c, t[1] - x.end) + ')');
+    $('[data-pr-istrip-note]').textContent = notes.length ? 'True ' + notes.join(', ') + (live ? ' — let go to save' : '') : '';
+    interHead();
+  }
+  function interHead() {
+    var it = ir.list[ir.i], n = $('[data-pr-istrip-now]');
+    if (!n || !it || !ir.win) return;
+    var f = cur === it.c && ov ? ov.frame() : -1;
+    n.hidden = f < ir.win[0] || f > ir.win[1];
+    if (!n.hidden) n.style.left = (100 * (f - ir.win[0]) / (ir.win[1] - ir.win[0])) + '%';
+  }
+  // ``still``: show it without playing; ``keep``: the same one again after a save.
+  function interGo(i, still, keep) {
+    if (!keep || ir.i !== i) ir.win = null;
+    ir.i = i;
+    var it = ir.list[i], x = it.x, c = P.clips[it.c];
+    $('[data-pr-inter-title]').textContent = 'Track ' + x.track_id + ' ' + iWith(x) + ' · ' + clock(x.clock).slice(11);
+    $('[data-pr-inter-where]').textContent = 'interaction ' + (i + 1) + ' of ' + ir.list.length;
+    $('[data-pr-inter-who]').textContent = 'Clip ' + clock(c.start).slice(11, 16) + ' · ' +
+      ((x.end - x.start + 1) / c.fps).toFixed(2) + ' s detected';
+    $('[data-pr-inter-back]').disabled = i === 0;
+    $('[data-pr-inter-next]').disabled = i + 1 >= ir.list.length;
+    $('[data-pr-inter-open]').disabled = nextOpenInter() < 0;
+    interPaint();
+    if (keep) return;
+    if (still) {
+      $('[data-pr-inter-now]').textContent = 'Press P to play it.';
+      loadClip(it.c, Math.max(0, x.start - Math.round(c.fps)), false);
+    } else interPlay();
+  }
+  function nextOpenInter() {
+    var n = ir.list.length;
+    for (var step = 1; step < n; step++) {
+      var i = (ir.i + step) % n;
+      if (!ir.list[i].x.call) return i;
+    }
+    return -1;
+  }
+  function startInteractions() {
+    ir.list = allInteractions();
+    var panel = $('[data-pr-inter]');
+    if (panel) panel.hidden = !ir.list.length;
+    if (!panel || !ir.list.length) { ir.on = false; return false; }
+    ir.on = true;
+    applySpeed(speed);
+    interGo(Math.max(0, ir.list.findIndex(function (it) { return !it.x.call; })), true);
+    return true;
+  }
+  if (ov) ov.onFrame(function (info) {
+    if (!ir.on) return;
+    interHead();
+    if (ir.stopAt && ir.stopAt.c === cur && info.frame >= ir.stopAt.frame) {
+      ir.stopAt = null; video.pause();
+      $('[data-pr-inter-now]').textContent = 'Played. Vote, or play it again.';
+    }
+  });
+  if ($('[data-pr-inter]')) {
+    $('[data-pr-inter-yes]').addEventListener('click', function () {
+      var it = ir.list[ir.i];
+      if (!it) return;
+      // Yes on one already called real keeps its ends; a new Yes moves on.
+      if (it.x.call && it.x.call.verdict === 'accepted') return;
+      iVote('accepted', {}, true);
+    });
+    $('[data-pr-inter-no]').addEventListener('click', function () {
+      var it = ir.list[ir.i];
+      if (it && !(it.x.call && it.x.call.verdict === 'rejected')) iVote('rejected');
+    });
+    $('[data-pr-inter-play]').addEventListener('click', interPlay);
+    $('[data-pr-inter-next]').addEventListener('click', function () { if (ir.i + 1 < ir.list.length) interGo(ir.i + 1); });
+    $('[data-pr-inter-back]').addEventListener('click', function () { if (ir.i > 0) interGo(ir.i - 1); });
+    $('[data-pr-inter-open]').addEventListener('click', function () {
+      var i = nextOpenInter();
+      if (i >= 0) interGo(i);
+    });
+    var stripEl = $('[data-pr-istrip]');
+    var frameAt = function (clientX) {
+      var b = stripEl.getBoundingClientRect();
+      var f = Math.min(1, Math.max(0, (clientX - b.left) / b.width));
+      return Math.round(ir.win[0] + f * (ir.win[1] - ir.win[0]));
+    };
+    stripEl.addEventListener('click', function (ev) {
+      var it = ir.list[ir.i];
+      if (!it || !ir.win || ev.target.hasAttribute('data-pr-ihandle')) return;
+      ir.stopAt = null;
+      loadClip(it.c, frameAt(ev.clientX), false);
+    });
+    $$('[data-pr-ihandle]').forEach(function (h) {
+      var which = h.getAttribute('data-pr-ihandle');
+      h.addEventListener('pointerdown', function (ev) {
+        var it = ir.list[ir.i];
+        if (!it || cur !== it.c) return;
+        ev.preventDefault();
+        if (h.setPointerCapture) h.setPointerCapture(ev.pointerId);
+        video.pause(); ir.stopAt = null;
+        ir.drag = {t: iTrue(it.x).slice()};
+      });
+      h.addEventListener('pointermove', function (ev) {
+        if (!ir.drag) return;
+        var f = frameAt(ev.clientX), t = ir.drag.t;
+        if (which === 'start') t[0] = Math.min(f, t[1]); else t[1] = Math.max(f - 1, t[0]);
+        if (ov) ov.seekFrame(which === 'start' ? t[0] : t[1]);
+        interPaint(t);
+      });
+      var drop = function () {
+        if (!ir.drag) return;
+        var t = ir.drag.t, it = ir.list[ir.i], was = iTrue(it.x);
+        ir.drag = null;
+        if (t[0] !== was[0] || t[1] !== was[1] || !(it.x.call && it.x.call.verdict === 'accepted')) {
+          iVote('accepted', {true_start: t[0], true_end: t[1]});
+        } else interPaint();
+      };
+      h.addEventListener('pointerup', drop);
+      h.addEventListener('pointercancel', drop);
+      h.addEventListener('keydown', function (ev) {
+        if (ev.key !== 'ArrowLeft' && ev.key !== 'ArrowRight') return;
+        var it = ir.list[ir.i];
+        if (!it) return;
+        ev.preventDefault(); ev.stopPropagation();
+        var t = iTrue(it.x).slice(), step = ev.key === 'ArrowLeft' ? -1 : 1;
+        if (which === 'start') t[0] = Math.min(t[0] + step, t[1]); else t[1] = Math.max(t[1] + step, t[0]);
+        loadClip(it.c, which === 'start' ? t[0] : t[1], false);
+        iVote('accepted', {true_start: t[0], true_end: t[1]});
+      });
+    });
+    document.addEventListener('keydown', function (ev) {
+      if (!ir.on || /^(INPUT|TEXTAREA|SELECT)$/.test((ev.target || {}).tagName || '')) return;
+      if (ev.target && ev.target.hasAttribute && ev.target.hasAttribute('data-pr-ihandle') &&
+          (ev.key === 'ArrowLeft' || ev.key === 'ArrowRight')) return;
+      var viewer = document.getElementById('crop-viewer');
+      if (viewer && !viewer.classList.contains('hidden')) return;
+      var k = ev.key.toLowerCase(), hit = true, it = ir.list[ir.i];
+      if (k === 'p') interPlay();
+      else if (k === 'y') $('[data-pr-inter-yes]').click();
+      else if (k === 'n') $('[data-pr-inter-no]').click();
+      else if (k === 'u') $('[data-pr-inter-open]').click();
+      else if ((k === '[' || k === ']') && it) setEnd(k === '[' ? 'start' : 'end', iFrameNow(it.c));
+      else if (k === ' ') $('[data-pr-toggle]').click();
+      else if (k === ',') $('[data-pr-step="-1"]').click();
+      else if (k === '.') $('[data-pr-step="1"]').click();
+      else if (ev.key === 'ArrowRight') $('[data-pr-inter-next]').click();
+      else if (ev.key === 'ArrowLeft') $('[data-pr-inter-back]').click();
+      else hit = false;
+      if (hit) { ev.preventDefault(); ev.stopPropagation(); }
+    }, true);
+  }
+
+  // ── Events, trips or interactions ────────────────────────────────────────
   var mode = 'events';
-  try { mode = localStorage.getItem('pr-mode') === 'trips' ? 'trips' : 'events'; } catch (e) {}
+  try {
+    var saved = localStorage.getItem('pr-mode');
+    mode = saved === 'trips' || saved === 'interactions' ? saved : 'events';
+  } catch (e) {}
   function paintModes() {
-    var counts = {events: allEvents().length, trips: P.trips.length};
+    var counts = {events: allEvents().length, trips: P.trips.length, interactions: allInteractions().length};
     $$('[data-pr-mode]').forEach(function (b) {
       var name = b.getAttribute('data-pr-mode');
       paintButton(b, name === mode);
@@ -733,7 +1031,16 @@
     try { localStorage.setItem('pr-mode', name); } catch (e) {}
     paintModes();
     paintProgress();
-    if (mode === 'events') {
+    if (mode !== 'interactions') {
+      ir.on = false;
+      if ($('[data-pr-inter]')) $('[data-pr-inter]').hidden = true;
+    }
+    if (mode === 'interactions') {
+      trip.on = false; evr.on = false;
+      if ($('[data-pr-trip]')) $('[data-pr-trip]').hidden = true;
+      if ($('[data-pr-event]')) $('[data-pr-event]').hidden = true;
+      status.textContent = startInteractions() ? '' : 'No interactions to review on this day.';
+    } else if (mode === 'events') {
       trip.on = false;
       if ($('[data-pr-trip]')) $('[data-pr-trip]').hidden = true;
       if (!startEvents()) status.textContent = 'No events to review on this day.';
@@ -759,6 +1066,6 @@
     status.textContent = 'No analysed clips with an Events step on this day.';
   } else {
     setMode(mode);
-    if (!evr.on && !trip.on) loadClip(0, 0, false);
+    if (!evr.on && !trip.on && !ir.on) loadClip(0, 0, false);
   }
 })();

@@ -29,7 +29,12 @@ EVENT_FIELDS = ("timestamp", "clip_sec", "track_id", "action", "reference",
                 "review", "reviewed_by", "review_notes")
 
 INTERACTION_FIELDS = ("start_time", "end_time", "start_clip_sec", "end_clip_sec",
-                      "duration_sec", "track_id", "with", "relation", "min_distance_bl")
+                      "duration_sec", "track_id", "with", "relation", "min_distance_bl",
+                      # Reviewers' calls (memory/88): accepted / rejected, who,
+                      # the reason, and the start and end they say are true
+                      # (review data only; the detected columns never change).
+                      "review", "reviewed_by", "review_notes",
+                      "true_start_clip_sec", "true_end_clip_sec")
 
 EXIT, ENTER, STAY = "exit", "enter", "stay"
 
@@ -244,6 +249,9 @@ def export_rows(kind, rows, fps, start=None):
                 "with": row.get("with", ""),
                 "relation": row.get("relation", ""),
                 "min_distance_bl": row.get("min_distance_bl", ""),
+                # Filled from the reviews by tracks.primitive_with_identity.
+                "review": "", "reviewed_by": "", "review_notes": "",
+                "true_start_clip_sec": "", "true_end_clip_sec": "",
             })
     return out
 

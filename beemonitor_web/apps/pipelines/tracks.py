@@ -233,7 +233,8 @@ def primitive_with_identity(kind, rows, by_track, fps=None, start=None, reviews=
     species and marker — and, when two insects met, the other one's
     (``with_species``, ``with_marker_id``). A reference has no identity.
 
-    ``reviews`` (``review.event_summaries``) fills an event's review columns;
+    ``reviews`` (``review.event_summaries``, or for interactions
+    ``interaction_review.summaries``) fills a row's review columns;
     ``added`` (``review.added_rows``) appends the events reviewers said the
     system missed, as rows with review = added (memory/62 §3b)."""
     from . import primitives
@@ -245,6 +246,11 @@ def primitive_with_identity(kind, rows, by_track, fps=None, start=None, reviews=
         merged = dict(row)
         if kind == "events":
             merged.update(review_columns(reviews or {}, event_key(raw)))
+        elif reviews:
+            from .interaction_review import interaction_key
+            from .interaction_review import review_columns as interaction_columns
+
+            merged.update(interaction_columns(reviews, interaction_key(raw), row, fps))
         merged.update(identity(by_track.get(_key(row.get("track_id")))))
         if kind == "interactions":
             near = row.get("relation") == primitives.NEAR

@@ -77,9 +77,13 @@ def move_votes(run, fps, same_tracks=False) -> dict:
     from ..models import EventReview, TripReview
     from ..review import shared_job_runs
 
+    from .. import interaction_review
+
+    # Interaction calls follow theirs too (memory/88).
+    inter = interaction_review.move_votes(run, same_tracks=same_tracks)
     events = _events(run)
     if not events:
-        return {"moved": 0, "gone": 0}
+        return inter
     # Left out by an insect-group filter, not gone: their votes wait where they
     # are, for the filter coming off (memory/65).
     known = set(events) | _filtered_keys(run)
@@ -144,4 +148,4 @@ def move_votes(run, fps, same_tracks=False) -> dict:
                 entry_frame=fields.get("entry_frame", t.entry_frame),
                 user_id=t.user_id, verdict=t.verdict, reason=t.reason, relinked=t.relinked)
         moved += 1
-    return {"moved": moved, "gone": gone}
+    return {"moved": moved + inter["moved"], "gone": gone + inter["gone"]}

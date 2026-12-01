@@ -1,0 +1,37 @@
+{% comment %}The batch's interaction calls (memory/88), on its review page only: how many are real, and how far off the detected starts and ends were. Errors are over the real ones; an end called Right counts as 0 s off.{% endcomment %}
+<section class="bg-white shadow rounded-lg p-4 mb-6 flex flex-col gap-3" aria-label="Interactions review">
+  <h2 class="text-sm font-semibold text-gray-900">Interactions review</h2>
+  <div class="overflow-x-auto">
+    <table class="w-full text-sm text-gray-800">
+      <thead>
+        <tr class="text-left text-xs text-gray-600">
+          <th class="font-medium pr-4 py-1">Kind</th>
+          <th class="font-medium pr-4 py-1">Called</th>
+          <th class="font-medium pr-4 py-1">Precision</th>
+          <th class="font-medium pr-4 py-1">Start right</th>
+          <th class="font-medium pr-4 py-1">End right</th>
+          <th class="font-medium pr-4 py-1">Both right</th>
+          <th class="font-medium pr-4 py-1">Start off (median · 90th)</th>
+          <th class="font-medium pr-4 py-1">End off (median · 90th)</th>
+          <th class="font-medium py-1">Duration off (median · 90th)</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for label, m in im.items %}{% if m.called %}
+        <tr class="border-t border-gray-100">
+          <td class="pr-4 py-1.5">{% if label == "all" %}All{% elif label == "in_reference" %}In a tube{% else %}Near another insect{% endif %}</td>
+          <td class="pr-4 py-1.5">{{ m.called }} <span class="text-xs text-gray-600">(<span class="text-green-700">{{ m.accepted }} real</span> · <span class="text-red-700">{{ m.rejected }} not</span>)</span></td>
+          <td class="pr-4 py-1.5 font-semibold">{% if m.precision is not None %}{{ m.precision }}%{% else %}—{% endif %}</td>
+          <td class="pr-4 py-1.5">{% if m.start_right is not None %}{{ m.start_right }}%{% else %}—{% endif %}</td>
+          <td class="pr-4 py-1.5">{% if m.end_right is not None %}{{ m.end_right }}%{% else %}—{% endif %}</td>
+          <td class="pr-4 py-1.5">{% if m.both_right is not None %}{{ m.both_right }}%{% else %}—{% endif %}</td>
+          <td class="pr-4 py-1.5 font-mono text-xs">{% if m.start_median is not None %}{{ m.start_median }} s · {{ m.start_p90 }} s{% else %}—{% endif %}</td>
+          <td class="pr-4 py-1.5 font-mono text-xs">{% if m.end_median is not None %}{{ m.end_median }} s · {{ m.end_p90 }} s{% else %}—{% endif %}</td>
+          <td class="py-1.5 font-mono text-xs">{% if m.duration_median is not None %}{{ m.duration_median }} s · {{ m.duration_p90 }} s{% else %}—{% endif %}</td>
+        </tr>
+        {% endif %}{% endfor %}
+      </tbody>
+    </table>
+  </div>
+  <p class="text-xs text-gray-600">Precision: real among the interactions called. Right: the reviewer kept the detected frame. The errors are over the real ones, in seconds, with an end called Right counted as 0 s off. Review data only: the detected interactions and their durations are unchanged.</p>
+</section>

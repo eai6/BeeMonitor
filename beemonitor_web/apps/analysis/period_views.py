@@ -161,7 +161,10 @@ def _metrics(batch_id, user):
         summary = event_review.batch_review_summary(
             runs, event_review.batch_review_counts(runs, counted), counted)
         current = True
+    from apps.pipelines import interaction_review
+
     return {"summary": summary, "current": current, "actions": actions,
+            "interactions": interaction_review.batch_metrics(batch_id),
             "choices": [("exit", "Exits"), ("enter", "Entries"), ("stay", "Stays")],
             "can_share": sharing.owns_batch(user, batch_id)}
 
@@ -191,6 +194,9 @@ class PeriodReviewView(LoginRequiredMixin, View):
                 "stream_url": reverse("analysis:period_stream", args=[job.pk]),
                 # The run is named so votes land on the run shown here.
                 "review_url": reverse("analysis:event_review", args=[job.pk]) + run_q,
+                "ireview_url": reverse("analysis:interaction_review", args=[job.pk]) + run_q,
+                # Interactions to call (memory/88), one at a time like events.
+                "interactions": period.clip_interactions(c, request.user),
                 "add_url": reverse("analysis:add_missed_event", args=[job.pk]) + run_q,
                 # Events reviewers added as missed (memory/62 §3b), placed on
                 # the period's axis like the detected ones.

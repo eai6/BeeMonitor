@@ -1784,10 +1784,11 @@ class JobResultsView(LoginRequiredMixin, TemplateView):
             track_tables.tracking_export(_table_dicts(ctx["tracking_data"]), by_track, fps, start),
             track_tables.TRACKING_FIELDS)
 
+        from apps.pipelines import interaction_review
         ctx["interactions_data"] = _rows_as_table(
             track_tables.primitive_with_identity(
                 "interactions", pipeline_executors.primitives_for_job(job, "interactions"),
-                by_track, fps, start),
+                by_track, fps, start, reviews=interaction_review.summaries_for_job(job)),
             list(primitives.INTERACTION_FIELDS) + track_tables.IDENTITY_FIELDS
             + ["with_species", "with_marker_id"])
         from apps.pipelines import review as event_review
@@ -2161,7 +2162,8 @@ def overlay_live(job, user=None):
     - ``events``: ``[frame, track_id, action, reference, end_frame, at_edge,
       event_key, your_verdict, accepted, rejected]`` (memory/62)
     - ``interactions``: ``[start_frame, end_frame, track_id, with, relation,
-      min_distance_bl]``
+      min_distance_bl, interaction_key, call]``; ``call`` is ``{verdict,
+      reason, by, true_start, true_end}`` or null (memory/88)
     - ``regions``: the pipeline's ROI and reference objects (0..1 outlines)
     - ``style``: how everything is drawn (``overlay_spec.STYLE``), so the
       player and the rendered video read one spec.
@@ -2183,6 +2185,8 @@ def overlay_live(job, user=None):
     summaries = event_review.event_summaries(run) if run is not None else {}
     # Each event's call, whoever made it (memory/74): any reviewer may change it.
     calls = event_review.current_calls(run, user) if run is not None else {}
+    from apps.pipelines import interaction_review
+    icalls = interaction_review.current_calls(run, user)
     events, interactions = [], []
     try:
         for e in primitives.normalized(
@@ -2204,8 +2208,9 @@ def overlay_live(job, user=None):
             other = r.get("with")
             if r.get("relation") == primitives.NEAR:
                 other = _int(other)
+            ikey = interaction_review.interaction_key(r)
             interactions.append([start, end, tid, other, r.get("relation") or "",
-                                 r.get("min_distance_bl")])
+                                 r.get("min_distance_bl"), ikey, icalls.get(ikey)])
     except Exception as exc:  # noqa: BLE001 - boxes without events still help
         logger.warning("overlay: events unavailable for job %s: %s", job.pk, exc)
 
@@ -2269,6 +2274,9 @@ def render_spec(job, layers):
 
     spec = _json.loads(_gzip.decompress(stored_overlay(job)))
     spec.update(overlay_live(job))
+    # The GPU renderer reads six fields per interaction; the review's key and
+    # call (memory/88) are the player's only.
+    spec["interactions"] = [r[:6] for r in spec.get("interactions") or []]
     device = getattr(job.video, "device", None)
     spec.update({
         "v": 1,
@@ -2316,6 +2324,35 @@ class EventReviewView(LoginRequiredMixin, View):
             return JsonResponse({"ok": False, "error": str(e)}, status=400)
         return JsonResponse({"ok": True, "verdict": verdict,
                              "counts": event_review.event_review_counts(run)})
+
+
+class InteractionReviewView(LoginRequiredMixin, View):
+    """Make, change or take back the call on an interaction (memory/88).
+
+    JSON body ``{"interaction_key", "verdict": "accepted"|"rejected"|null,
+    "reason", "true_start_frame", "true_end_frame"}``; a true frame left out
+    or null means the detected one was right. Who may: as for events.
+    """
+
+    def post(self, request, pk):
+        import json as _json
+
+        from apps.pipelines import interaction_review
+        from apps.pipelines import review as event_review
+
+        job = get_object_or_404(Job, pk=pk)
+        run = event_review.run_for_review(job, request.GET.get("run"))
+        if run is None or not event_review.can_review(request.user, run):
+            raise Http404("You can't review this clip.")
+        try:
+            body = _json.loads(request.body or b"{}")
+            call = interaction_review.set_vote(
+                run, request.user, str(body["interaction_key"]), body.get("verdict"),
+                body.get("reason", ""), body.get("true_start_frame"), body.get("true_end_frame"))
+        except (KeyError, ValueError, TypeError) as e:
+            return JsonResponse({"ok": False, "error": str(e)}, status=400)
+        return JsonResponse({"ok": True, "call": call,
+                             "counts": interaction_review.counts(run)})
 
 
 class TrackGroupView(LoginRequiredMixin, View):
@@ -2446,7 +2483,7 @@ class JobPrimitiveCsvView(LoginRequiredMixin, View):
         job = get_object_or_404(Job.objects.for_viewer(request.user).filter(
             clip_access(request.user, photos=True)), pk=pk)
         pipeline_executors.pin_run(job, request.GET.get("run"))
-        from apps.pipelines import aggregate, period
+        from apps.pipelines import aggregate, interaction_review, period
         from apps.pipelines import review as event_review
         run = event_review.run_for_job(job)
 
@@ -2476,7 +2513,8 @@ class JobPrimitiveCsvView(LoginRequiredMixin, View):
                 raise Http404(f"This clip's pipeline has no {kind} step.")
             rows = track_tables.primitive_with_identity(
                 kind, pipeline_executors.primitives_for_job(job, kind), by_track, fps, start,
-                reviews=event_review.summaries_for_job(job) if kind == "events" else None,
+                reviews=(event_review.summaries_for_job(job) if kind == "events"
+                         else interaction_review.summaries_for_job(job)),
                 added=event_review.added_for_job(job) if kind == "events" else None)
             if kind == "events":
                 done = "true" if run and run.pk in event_review.reviewed_runs([run]) else "false"

@@ -21,6 +21,8 @@ urlpatterns = [
          name="track_crops"),
     path("<int:pk>/overlay.json", views.TrackOverlayView.as_view(), name="track_overlay"),
     path("<int:pk>/events/review", views.EventReviewView.as_view(), name="event_review"),
+    path("<int:pk>/interactions/review", views.InteractionReviewView.as_view(),
+         name="interaction_review"),
     path("<int:pk>/events/add", views.AddMissedEventView.as_view(), name="add_missed_event"),
     path("<int:pk>/reviewed", views.ClipReviewedView.as_view(), name="clip_reviewed"),
     path("<int:pk>/tracks/group", views.TrackGroupView.as_view(), name="track_group"),

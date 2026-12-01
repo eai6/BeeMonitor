@@ -8,7 +8,8 @@
 <section class="bg-white shadow rounded-lg mb-8" id="track-overlay"
          data-overlay="{{ overlay_url }}"
          {% if can_review %}data-review-url="{% url 'analysis:event_review' job.pk %}{{ run_q }}"
-         data-add-url="{% url 'analysis:add_missed_event' job.pk %}{{ run_q }}"{% endif %}
+         data-add-url="{% url 'analysis:add_missed_event' job.pk %}{{ run_q }}"
+         data-ireview-url="{% url 'analysis:interaction_review' job.pk %}{{ run_q }}"{% endif %}
          data-crops-url="{% url 'analysis:track_crops' job.pk 0 %}{{ run_q }}"
          data-group-url="{% url 'analysis:track_group' job.pk %}{{ run_q }}">
   <div class="px-6 py-3 border-b border-gray-200 flex flex-wrap gap-3 justify-between items-center">
@@ -88,6 +89,29 @@
           <span class="font-semibold" style="color:#6d28d9">stay</span> (its length). Click a mark to jump there<span data-ov-lanes-hint hidden>; click a tube to show only its events on the video. The counts are exits / entries</span>.</p>
       </div>
 
+      {# One interaction's start and end, close up (memory/88): drag an end to
+         where the insect really arrived or left; the video follows the drag. #}
+      <div data-ov-istrip hidden class="flex flex-col gap-1.5 rounded border border-gray-200 p-3">
+        <div class="flex flex-wrap items-center gap-2 text-sm">
+          <span class="font-semibold">Interaction</span>
+          <span data-ov-istrip-label class="text-gray-700"></span>
+          <button type="button" data-ov-istrip-close class="ml-auto h-9 px-3 rounded border border-gray-300 bg-white hover:bg-gray-50 text-xs">Close</button>
+        </div>
+        <div data-ov-istrip-track class="relative h-10 rounded bg-gray-100 cursor-pointer select-none touch-none"
+             title="Click to jump there; drag a handle to fix that end">
+          <div data-ov-istrip-detected class="absolute top-2 bottom-2 rounded-sm border-2 border-dashed border-gray-500"></div>
+          <div data-ov-istrip-true class="absolute top-3 bottom-3 rounded-sm bg-green-600/70"></div>
+          <div data-ov-istrip-now class="absolute -top-0.5 -bottom-0.5 w-0.5 bg-gray-900 pointer-events-none"></div>
+          <button type="button" data-ov-ihandle="start" aria-label="Start of the interaction: drag, or use the arrow keys, to fix it"
+                  class="absolute top-0 bottom-0 w-4 -ml-2 rounded bg-blue-700 border-2 border-white shadow cursor-ew-resize"></button>
+          <button type="button" data-ov-ihandle="end" aria-label="End of the interaction: drag, or use the arrow keys, to fix it"
+                  class="absolute top-0 bottom-0 w-4 -ml-2 rounded bg-orange-700 border-2 border-white shadow cursor-ew-resize"></button>
+        </div>
+        <div class="flex justify-between font-mono text-[11px] text-gray-600"><span data-ov-istrip-from></span><span data-ov-istrip-to></span></div>
+        <p data-ov-istrip-note class="text-xs text-gray-700" aria-live="polite"></p>
+        <p class="text-xs text-gray-500">Dashed = detected. Green = what you say is true. Drag the blue (start) or orange (end) handle, or focus one and press ← → for a frame; it saves when you let go. Dragging an end also says the interaction is real.</p>
+      </div>
+
       <div data-ov-timeline hidden class="flex flex-col gap-1">
         <div class="relative h-3.5 rounded bg-gray-200 cursor-pointer" data-ov-spans
              title="Where this track is on screen — click to jump there"></div>
@@ -113,6 +137,11 @@
         <div class="flex flex-col gap-1.5">
           <div class="text-xs font-semibold text-gray-600 uppercase tracking-wide">Events near now</div>
           <div data-ov-near class="flex flex-col gap-1 text-sm"></div>
+        </div>
+        <div data-ov-inear-wrap hidden class="flex flex-col gap-1.5">
+          <div class="text-xs font-semibold text-gray-600 uppercase tracking-wide">Interactions near now</div>
+          <div data-ov-inear class="flex flex-col gap-2 text-sm"></div>
+          <p data-ov-ikeys hidden class="text-xs text-gray-500">With the video focused: I next uncalled interaction · [ set start here · ] set end here.</p>
         </div>
         <div class="flex flex-col gap-1.5">
           <div class="text-xs font-semibold text-gray-600 uppercase tracking-wide">On screen now · <span data-ov-count>0</span></div>
@@ -352,8 +381,13 @@
     var reviewed = evs.filter(function (e) { return (e[8] || 0) + (e[9] || 0) > 0; });
     var rejected = reviewed.filter(function (e) { return (e[9] || 0) > 0; }).length;
     var added = (d.added || []).length;
+    var ints = d.interactions || [];
+    var icalled = ints.filter(function (r) { return r[7]; });
+    var ifixed = icalled.filter(function (r) { return r[7].true_start != null || r[7].true_end != null; }).length;
     el.textContent = reviewed.length + ' of ' + evs.length + ' events reviewed' +
-      (rejected ? ' · ' + rejected + ' rejected' : '') + (added ? ' · ' + added + ' added' : '');
+      (rejected ? ' · ' + rejected + ' rejected' : '') + (added ? ' · ' + added + ' added' : '') +
+      (ints.length ? ' · ' + icalled.length + ' of ' + ints.length + ' interactions' +
+        (ifixed ? ' (' + ifixed + ' with an end fixed)' : '') : '');
   }
   function vote(e, verdict, reason) {
     var v = (e[7] === verdict && reason == null) ? null : verdict;
@@ -370,6 +404,291 @@
       paintProgress(); nearKey = ''; renderNear(ov.frame()); renderMarks(); paintDone();
       return d.verdict;
     }).catch(function (err) { status.textContent = String(err.message || err); });
+  }
+
+  // ── Interaction review (memory/88) ──────────────────────────────────────
+  // A call says the interaction is real (Yes) or not (No, with a reason), and
+  // for a real one whether its start and end were right: Right, or Set here
+  // (the playhead), or drag that end on the close-up strip. Review data only:
+  // the detected interaction never changes. One call per interaction, the
+  // team's, like events (memory/74). Rows: [start, end, track, with, relation,
+  // min_bl, key, call{verdict, reason, by, true_start, true_end}].
+  var ireviewUrl = root.getAttribute('data-ireview-url');
+  var IREASONS = ['not an interaction', 'wrong tube or insect', 'wrong track', "can't tell"];
+  var iSelected = null, iNearKey = '', iDrag = null;
+  function iKey(r) { return r[6]; }
+  function iCall(r) { return r[7] || null; }
+  function iFind(key) {
+    var d = ov.data();
+    return ((d && d.interactions) || []).filter(function (r) { return r[6] === key; })[0] || null;
+  }
+  function iText(r) {
+    var w = r[4] === 'in_reference' ? 'in tube ' + tubeName(r[3]) : 'near track ' + r[3];
+    return 'track ' + r[2] + ' ' + w + ' · ' + ((r[1] - r[0] + 1) / ov.fps()).toFixed(2) + ' s';
+  }
+  function iTrue(r) {
+    var c = iCall(r) || {};
+    return [c.true_start != null ? c.true_start : r[0], c.true_end != null ? c.true_end : r[1]];
+  }
+  function iOff(frames) {
+    var s = frames / ov.fps();
+    return (s >= 0 ? '+' : '−') + Math.abs(s).toFixed(2) + ' s';
+  }
+  function iVote(r, verdict, extra) {
+    extra = extra || {};
+    var body = {interaction_key: iKey(r), verdict: verdict, reason: extra.reason || '',
+                true_start_frame: extra.true_start, true_end_frame: extra.true_end};
+    return fetch(ireviewUrl, {
+      method: 'POST', credentials: 'same-origin',
+      headers: {'Content-Type': 'application/json', 'X-CSRFToken': csrfToken()},
+      body: JSON.stringify(body)
+    }).then(function (res) { return res.json(); }).then(function (d) {
+      if (!d.ok) throw new Error(d.error || 'Could not save the call');
+      r[7] = d.call;
+      iNearKey = ''; renderINear(ov.frame()); paintStrip(); paintProgress();
+    }).catch(function (err) { status.textContent = String(err.message || err); iNearKey = ''; paintStrip(); });
+  }
+  function iCallButton(label, on, color, aria, fn) {
+    var b = document.createElement('button');
+    b.type = 'button';
+    b.textContent = label;
+    b.setAttribute('aria-pressed', on ? 'true' : 'false');
+    if (aria) b.setAttribute('aria-label', aria);
+    var C = {green: ['bg-green-700 border-green-700 text-white', 'bg-white border-green-300 text-green-800'],
+             red: ['bg-red-700 border-red-700 text-white', 'bg-white border-red-300 text-red-800'],
+             gray: ['bg-gray-700 border-gray-700 text-white', 'bg-white border-gray-300 text-gray-800'],
+             blue: ['bg-blue-700 border-blue-700 text-white', 'bg-white border-blue-300 text-blue-800']}[color];
+    b.className = 'min-w-[44px] h-9 px-2 rounded text-xs font-semibold border ' + (on ? C[0] : C[1]);
+    b.addEventListener('click', fn);
+    return b;
+  }
+  // One end's row: its time (click to jump), Right, Set here, and how far off.
+  function iEndRow(r, which) {
+    var c = iCall(r) || {}, i = which === 'start' ? 0 : 1;
+    var fixed = c['true_' + which];
+    var row = document.createElement('div');
+    row.className = 'flex flex-wrap items-center gap-1.5 pl-2';
+    var name = document.createElement('span');
+    name.className = 'w-10 text-gray-700';
+    name.textContent = which === 'start' ? 'Start' : 'End';
+    var at = document.createElement('button');
+    at.type = 'button';
+    at.className = 'font-mono text-amber-800 underline min-h-[28px]';
+    at.textContent = fmt(sec(fixed != null ? fixed : r[i]));
+    at.title = 'Jump to the ' + which;
+    at.addEventListener('click', function () { seekTo(fixed != null ? fixed : r[i]); });
+    row.appendChild(name); row.appendChild(at);
+    row.appendChild(iCallButton('Right', fixed == null, 'gray', 'The detected ' + which + ' is right', function () {
+      var t = iTrue(r), o = {true_start: t[0], true_end: t[1]};
+      o['true_' + which] = null;
+      iVote(r, 'accepted', o);
+    }));
+    row.appendChild(iCallButton('Set here', fixed != null, 'blue', 'Set the ' + which + ' to the frame on screen', function () {
+      setEnd(r, which, ov.frame());
+    }));
+    if (fixed != null) {
+      var off = document.createElement('span');
+      off.className = 'text-xs text-blue-800';
+      off.textContent = 'was ' + fmt(sec(r[i])) + ' (' + iOff(fixed - r[i]) + ')';
+      row.appendChild(off);
+    }
+    return row;
+  }
+  function setEnd(r, which, frame) {
+    var t = iTrue(r);
+    if (which === 'start') t[0] = frame; else t[1] = frame;
+    if (t[0] > t[1]) { status.textContent = 'The start must come before the end.'; return; }
+    iVote(r, 'accepted', {true_start: t[0], true_end: t[1]});
+  }
+  // The interactions overlapping the 5 s around now (a selected one always).
+  function renderINear(frame) {
+    var wrap = $('[data-ov-inear-wrap]'), box = $('[data-ov-inear]'), d = ov.data();
+    if (!wrap || !d) return;
+    var all = d.interactions || [];
+    wrap.hidden = !all.length;
+    if (!all.length) return;
+    var w = 5 * ov.fps();
+    var rows = all.filter(function (r) {
+      return r[6] === iSelected || (r[1] >= frame - w && r[0] <= frame + w);
+    }).sort(function (a, b) { return a[0] - b[0]; }).slice(0, 6);
+    var key = rows.map(function (r) { return r[6] + JSON.stringify(r[7]); }).join(',') + '/' + iSelected;
+    if (key === iNearKey) return;
+    iNearKey = key;
+    $('[data-ov-ikeys]').hidden = !ireviewUrl;
+    box.innerHTML = '';
+    if (!rows.length) { box.innerHTML = '<span class="text-gray-500">None within 5 s</span>'; return; }
+    rows.forEach(function (r) {
+      var c = iCall(r) || {};
+      var card = document.createElement('div');
+      card.className = 'flex flex-col gap-1.5 rounded border p-2 ' +
+        (r[6] === iSelected ? 'border-amber-500 bg-amber-50' : 'border-gray-200');
+      var head = document.createElement('div');
+      head.className = 'flex items-center gap-2';
+      var b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'flex flex-col text-left hover:underline min-h-[28px] flex-1 min-w-0';
+      b.innerHTML = '<span class="font-mono text-gray-600"></span><span></span>';
+      b.children[0].textContent = fmt(sec(r[0])) + ' → ' + fmt(sec(r[1]));
+      b.children[1].textContent = iText(r);
+      b.title = 'Jump to its start and show its ends close up';
+      b.addEventListener('click', function () { selectI(r); seekTo(r[0]); });
+      head.appendChild(b);
+      if (ireviewUrl) {
+        head.appendChild(iCallButton('Yes', c.verdict === 'accepted', 'green', 'Yes, this interaction is real: ' + iText(r), function () {
+          iVote(r, c.verdict === 'accepted' ? null : 'accepted');
+        }));
+        head.appendChild(iCallButton('No', c.verdict === 'rejected', 'red', 'No, this interaction is wrong: ' + iText(r), function () {
+          iVote(r, c.verdict === 'rejected' ? null : 'rejected');
+        }));
+      } else if (c.verdict) {
+        var v = document.createElement('span');
+        v.className = 'text-xs ' + (c.verdict === 'accepted' ? 'text-green-800' : 'text-red-800');
+        v.textContent = c.verdict;
+        head.appendChild(v);
+      }
+      card.appendChild(head);
+      if (c.verdict && c.by && c.by !== 'you') {
+        var who = document.createElement('span');
+        who.className = 'text-xs text-gray-600';
+        who.textContent = 'by ' + c.by;
+        card.appendChild(who);
+      }
+      if (ireviewUrl && c.verdict === 'accepted') {
+        card.appendChild(iEndRow(r, 'start'));
+        card.appendChild(iEndRow(r, 'end'));
+      }
+      if (ireviewUrl && c.verdict === 'rejected') {
+        var reasons = document.createElement('div');
+        reasons.className = 'flex flex-wrap gap-1.5 pl-2';
+        IREASONS.forEach(function (why) {
+          reasons.appendChild(iCallButton(why, c.reason === why, 'red', 'Reason: ' + why, function () {
+            iVote(r, 'rejected', {reason: c.reason === why ? '' : why});
+          }));
+        });
+        card.appendChild(reasons);
+      }
+      box.appendChild(card);
+    });
+  }
+
+  // ── The close-up strip: drag an end ──
+  var strip = $('[data-ov-istrip]'), stripTrack = $('[data-ov-istrip-track]');
+  function stripWindow(r) {
+    var len = r[1] - r[0], pad = Math.max(Math.round(1.5 * ov.fps()), Math.round(len * 0.5));
+    var t = iTrue(r);
+    var lo = Math.max(0, Math.min(r[0], t[0]) - pad), hi = Math.max(r[1], t[1]) + pad;
+    if (video.duration) hi = Math.min(hi, Math.floor(video.duration * ov.fps()));
+    return [lo, Math.max(hi, lo + 1)];
+  }
+  var stripWin = null;
+  function pct(frame) { return (100 * (frame - stripWin[0]) / (stripWin[1] - stripWin[0])) + '%'; }
+  function paintStrip(live) {
+    var r = iSelected && iFind(iSelected);
+    strip.hidden = !r;
+    if (!r) return;
+    if (!stripWin || !iDrag) stripWin = stripWindow(r);
+    var t = live || iTrue(r);
+    var det = $('[data-ov-istrip-detected]'), tru = $('[data-ov-istrip-true]');
+    det.style.left = pct(r[0]); det.style.width = 'calc(' + pct(r[1] + 1) + ' - ' + pct(r[0]) + ')';
+    tru.style.left = pct(t[0]); tru.style.width = 'calc(' + pct(t[1] + 1) + ' - ' + pct(t[0]) + ')';
+    var c = iCall(r) || {};
+    tru.style.display = c.verdict === 'rejected' ? 'none' : '';
+    root.querySelectorAll('[data-ov-ihandle]').forEach(function (h) {
+      var which = h.getAttribute('data-ov-ihandle');
+      h.style.left = pct(which === 'start' ? t[0] : t[1] + 1);
+      h.hidden = !ireviewUrl;
+    });
+    $('[data-ov-istrip-label]').textContent = iText(r) + (c.verdict ? ' · ' + (c.verdict === 'accepted' ? 'real' : 'not right') : ' · no call yet');
+    $('[data-ov-istrip-from]').textContent = fmt(sec(stripWin[0]));
+    $('[data-ov-istrip-to]').textContent = fmt(sec(stripWin[1]));
+    var notes = [];
+    if (t[0] !== r[0]) notes.push('start ' + fmt(sec(t[0])) + ' (' + iOff(t[0] - r[0]) + ')');
+    if (t[1] !== r[1]) notes.push('end ' + fmt(sec(t[1])) + ' (' + iOff(t[1] - r[1]) + ')');
+    $('[data-ov-istrip-note]').textContent = notes.length ? 'True ' + notes.join(', ') + (live ? ' — let go to save' : '') : '';
+    syncStripNow();
+  }
+  function syncStripNow() {
+    if (strip.hidden || !stripWin) return;
+    var f = ov.frame(), n = $('[data-ov-istrip-now]');
+    n.hidden = f < stripWin[0] || f > stripWin[1];
+    if (!n.hidden) n.style.left = pct(f);
+  }
+  function selectI(r) {
+    iSelected = r ? r[6] : null;
+    stripWin = null; iNearKey = '';
+    paintStrip(); renderINear(ov.frame());
+  }
+  $('[data-ov-istrip-close]').addEventListener('click', function () { selectI(null); });
+  function frameAt(clientX) {
+    var b = stripTrack.getBoundingClientRect();
+    var x = Math.min(1, Math.max(0, (clientX - b.left) / b.width));
+    return Math.round(stripWin[0] + x * (stripWin[1] - stripWin[0]));
+  }
+  stripTrack.addEventListener('click', function (e) {
+    if (e.target.hasAttribute('data-ov-ihandle') || !stripWin) return;
+    seekTo(frameAt(e.clientX));
+  });
+  root.querySelectorAll('[data-ov-ihandle]').forEach(function (h) {
+    var which = h.getAttribute('data-ov-ihandle');
+    // The end's frame: the handle sits at the end frame's right edge.
+    function place(t, f) {
+      if (which === 'start') t[0] = Math.min(f, t[1]); else t[1] = Math.max(f - 1, t[0]);
+      return t;
+    }
+    h.addEventListener('pointerdown', function (e) {
+      var r = iFind(iSelected);
+      if (!r || !ireviewUrl) return;
+      e.preventDefault();
+      h.setPointerCapture(e.pointerId);
+      video.pause();
+      iDrag = {r: r, t: iTrue(r).slice()};
+    });
+    h.addEventListener('pointermove', function (e) {
+      if (!iDrag) return;
+      place(iDrag.t, frameAt(e.clientX));
+      ov.seekFrame(which === 'start' ? iDrag.t[0] : iDrag.t[1]);
+      paintStrip(iDrag.t);
+    });
+    function drop() {
+      if (!iDrag) return;
+      var d = iDrag; iDrag = null;
+      var was = iTrue(d.r);
+      if (d.t[0] !== was[0] || d.t[1] !== was[1] || (iCall(d.r) || {}).verdict !== 'accepted') {
+        iVote(d.r, 'accepted', {true_start: d.t[0], true_end: d.t[1]});
+      } else paintStrip();
+    }
+    h.addEventListener('pointerup', drop);
+    h.addEventListener('pointercancel', drop);
+    h.addEventListener('keydown', function (e) {
+      if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+      var r = iFind(iSelected);
+      if (!r || !ireviewUrl) return;
+      e.preventDefault(); e.stopPropagation();
+      var t = iTrue(r).slice(), step = e.key === 'ArrowLeft' ? -1 : 1;
+      if (which === 'start') t[0] = Math.min(t[0] + step, t[1]); else t[1] = Math.max(t[1] + step, t[0]);
+      ov.seekFrame(which === 'start' ? t[0] : t[1]);
+      iVote(r, 'accepted', {true_start: t[0], true_end: t[1]});
+    });
+  });
+  // Keys on the video: I next uncalled, [ / ] set the selected one's ends here.
+  function iKeys(e) {
+    var d = ov.data(), all = (d && d.interactions) || [];
+    if (!ireviewUrl || !all.length) return false;
+    if (e.key === 'i' || e.key === 'I') {
+      var f = ov.frame();
+      var next = all.filter(function (r) { return !iCall(r) && r[0] > f; })[0] ||
+                 all.filter(function (r) { return !iCall(r); })[0];
+      if (next) { selectI(next); seekTo(next[0]); }
+      else status.textContent = 'Every interaction in this clip has a call.';
+      return true;
+    }
+    if (e.key === '[' || e.key === ']') {
+      var r = iFind(iSelected);
+      if (!r) { status.textContent = 'Pick an interaction first (I, or click one).'; return true; }
+      setEnd(r, e.key === '[' ? 'start' : 'end', ov.frame());
+      return true;
+    }
+    return false;
   }
 
   // Mark the clip reviewed (or not): a clip with no events counts this way.
@@ -421,6 +740,7 @@
           d.can_regroup = !!live.can_regroup;
         }
         nearKey = ''; renderNear(ov.frame()); renderMarks(); paintProgress(); paintDone();
+        iNearKey = ''; renderINear(ov.frame()); paintStrip();
         ov.set({});
       }).catch(function () {});
   }
@@ -647,8 +967,9 @@
 
   ov.onFrame(function (info) {
     clock.textContent = 'frame ' + info.frame + ' · ' + fmt(sec(info.frame));
-    if (ov.focused() == null) { renderList(info.visible); renderNear(info.frame); }
+    if (ov.focused() == null) { renderList(info.visible); renderNear(info.frame); renderINear(info.frame); }
     syncPlayheads();
+    syncStripNow();
     var tl = $('[data-ov-spans] [data-ov-now]');
     if (tl && video.duration) tl.style.left = (100 * video.currentTime / video.duration) + '%';
   });
@@ -817,6 +1138,7 @@
     if (e.key === ' ') { e.preventDefault(); if (video.paused) video.play(); else video.pause(); }
     else if (e.key === 'ArrowLeft') { e.preventDefault(); ov.step(-1); }
     else if (e.key === 'ArrowRight') { e.preventDefault(); ov.step(1); }
+    else if (!e.metaKey && !e.ctrlKey && iKeys(e)) { e.preventDefault(); }
   });
 
   var url = root.getAttribute('data-overlay');
@@ -825,6 +1147,7 @@
     .then(function (d) {
       renderMarks();
       paintProgress();
+      renderINear(ov.frame());
       var n = Object.keys(d.tracks || {}).length;
       status.textContent = n + ' tracks · boxes drawn from this run’s tracking table'
         + ' · dashed = the tracker had lost the insect and was predicting where it went';

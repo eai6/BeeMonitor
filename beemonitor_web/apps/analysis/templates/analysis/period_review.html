@@ -32,6 +32,7 @@ and nowhere else. Logic: pipelines/period.py.
     <span class="flex rounded-md border border-gray-300 overflow-hidden" role="group" aria-label="What to review">
       <button type="button" data-pr-mode="events" class="h-10 px-3 bg-white">Events (<span data-pr-mode-n></span>)</button>
       <button type="button" data-pr-mode="trips" class="h-10 px-3 bg-white border-l border-gray-300">Trips (<span data-pr-mode-n></span>)</button>
+      <button type="button" data-pr-mode="interactions" class="h-10 px-3 bg-white border-l border-gray-300">Interactions (<span data-pr-mode-n></span>)</button>
     </span>
     <span><span data-pr-progress></span>{% if data.skipped %} · {{ data.skipped|length }} clip{{ data.skipped|length|pluralize }} with no recording time left out{% endif %}</span>
     <span data-pr-trips-only class="flex rounded-md border border-gray-300 overflow-hidden" role="group" aria-label="Which trip type"
@@ -127,6 +128,46 @@ and nowhere else. Logic: pipelines/period.py.
   {% endif %}
 
   {% if any_review %}
+  {% comment %}Interactions (memory/88): each of the day's in turn. Real or not, and
+    were its start and end right: Right, Set here (the frame on screen), or drag
+    an end on the strip. Review data only: the detected interaction never changes.{% endcomment %}
+  <section data-pr-inter hidden class="bg-white border border-gray-200 rounded-lg p-4 flex flex-col gap-3" style="flex: 1 1 360px; min-width: 0" aria-label="Review this interaction">
+    <div class="flex flex-wrap items-baseline justify-between gap-2">
+      <strong data-pr-inter-title class="text-base"></strong>
+      <span data-pr-inter-where class="font-mono text-[13px] text-gray-700"></span>
+    </div>
+    <p data-pr-inter-who class="text-[13px] text-gray-700 m-0"></p>
+    <p data-pr-inter-call hidden class="text-[13px] font-semibold text-amber-800 m-0"></p>
+    <div class="flex flex-wrap gap-2 items-center">
+      <button type="button" data-pr-inter-play class="h-10 px-3.5 rounded bg-gray-900 hover:bg-gray-700 text-white font-semibold">Play it ±1 s (P)</button>
+      <span data-pr-inter-now class="text-[13px] text-gray-600"></span>
+    </div>
+    <div class="flex flex-wrap gap-2 items-center">
+      <button type="button" data-pr-inter-yes class="h-11 px-5 rounded bg-green-700 hover:bg-green-800 text-white font-bold">Yes (Y)</button>
+      <button type="button" data-pr-inter-no class="h-11 px-5 rounded bg-red-700 hover:bg-red-800 text-white font-bold">No (N)</button>
+      <button type="button" data-pr-inter-back class="h-11 px-3.5 rounded border border-gray-300 bg-white hover:bg-gray-50 disabled:opacity-50">← Previous</button>
+      <button type="button" data-pr-inter-next class="h-11 px-3.5 rounded border border-gray-300 bg-white hover:bg-gray-50 disabled:opacity-50">Next →</button>
+      <button type="button" data-pr-inter-open class="h-11 px-3.5 rounded border border-gray-300 bg-white hover:bg-gray-50 disabled:opacity-50" title="The next interaction nobody has called">Next unreviewed (U)</button>
+    </div>
+    <div data-pr-inter-reasons hidden class="flex flex-wrap gap-1.5 text-[13px]" role="group" aria-label="Why not"></div>
+    <div data-pr-inter-ends hidden class="flex flex-col gap-2 border-t border-gray-200 pt-3 text-[13px]">
+      <div data-pr-inter-end="start" class="flex flex-wrap items-center gap-1.5"></div>
+      <div data-pr-inter-end="end" class="flex flex-wrap items-center gap-1.5"></div>
+    </div>
+    <div class="flex flex-col gap-1">
+      <div data-pr-istrip class="relative h-10 rounded bg-gray-100 cursor-pointer select-none touch-none" title="Click to jump there; drag a handle to fix that end">
+        <div data-pr-istrip-detected class="absolute top-2 bottom-2 rounded-sm border-2 border-dashed border-gray-500"></div>
+        <div data-pr-istrip-true class="absolute top-3 bottom-3 rounded-sm bg-green-600/70"></div>
+        <div data-pr-istrip-now class="absolute -top-0.5 -bottom-0.5 w-0.5 bg-gray-900 pointer-events-none"></div>
+        <button type="button" data-pr-ihandle="start" aria-label="Start: drag, or press the arrow keys, to fix it" class="absolute top-0 bottom-0 w-4 -ml-2 rounded bg-blue-700 border-2 border-white shadow cursor-ew-resize"></button>
+        <button type="button" data-pr-ihandle="end" aria-label="End: drag, or press the arrow keys, to fix it" class="absolute top-0 bottom-0 w-4 -ml-2 rounded bg-orange-700 border-2 border-white shadow cursor-ew-resize"></button>
+      </div>
+      <div class="flex justify-between font-mono text-[11px] text-gray-600"><span data-pr-istrip-from></span><span data-pr-istrip-to></span></div>
+      <p data-pr-istrip-note class="text-[13px] text-gray-700 m-0" aria-live="polite"></p>
+      <p class="text-xs text-gray-600 m-0">Dashed = detected, green = true. Drag the blue (start) or orange (end) handle; it saves when you let go and says the interaction is real. Keys: [ start here, ] end here.</p>
+    </div>
+  </section>
+
   <section data-pr-trip hidden class="bg-white border border-gray-200 rounded-lg p-4 flex flex-col gap-3" style="flex: 1 1 360px; min-width: 0" aria-label="Review this trip">
     <div class="flex flex-wrap items-baseline justify-between gap-2">
       <strong data-pr-trip-title class="text-base"></strong>
@@ -194,6 +235,7 @@ and nowhere else. Logic: pipelines/period.py.
   {% else %}
   <p class="text-sm text-gray-600" id="review">Metrics: nothing reviewed in this batch yet{% if not metrics.current %} (or being brought up to date; reload in a minute){% endif %}.</p>
   {% endif %}
+  {% if metrics.interactions %}{% include "pipelines/_interaction_metrics.html" with im=metrics.interactions %}{% endif %}
   {% endif %}
 </div>
 {% include "analysis/_crop_viewer.html" %}
