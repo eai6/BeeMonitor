@@ -90,7 +90,7 @@
           <span class="font-semibold" style="color:#6d28d9">stay</span> (its length). Click a mark to jump there<span data-ov-lanes-hint hidden>; click a tube to show only its events on the video. The counts are exits / entries</span>.</p>
       </div>
 
-      {% comment %}One interaction's start and end, close up (memory/88): drag an end to
+      {% comment %}One interaction's start and end on the whole clip (memory/88): drag an end to
          where the insect really arrived or left; the video follows the drag.{% endcomment %}
       <div data-ov-istrip hidden class="flex flex-col gap-1.5 rounded border border-gray-200 p-3">
         <div class="flex flex-wrap items-center gap-2 text-sm">
@@ -608,12 +608,11 @@
 
   // ── The close-up strip: drag an end ──
   var strip = $('[data-ov-istrip]'), stripTrack = $('[data-ov-istrip-track]');
+  // The strip spans the whole clip, so an interaction's bar is in proportion to it.
   function stripWindow(r) {
-    var len = r[1] - r[0], pad = Math.max(Math.round(1.5 * ov.fps()), Math.round(len * 0.5));
-    var t = iTrue(r);
-    var lo = Math.max(0, Math.min(r[0], t[0]) - pad), hi = Math.max(r[1], t[1]) + pad;
-    if (video.duration) hi = Math.min(hi, Math.floor(video.duration * ov.fps()));
-    return [lo, Math.max(hi, lo + 1)];
+    var t = iTrue(r), hi = Math.max(r[1], t[1]) + 1;
+    if (video.duration) hi = Math.max(hi, Math.floor(video.duration * ov.fps()));
+    return [0, hi];
   }
   var stripWin = null;
   function pct(frame) { return (100 * (frame - stripWin[0]) / (stripWin[1] - stripWin[0])) + '%'; }

@@ -845,12 +845,11 @@
         row.appendChild(off);
       }
     });
-    // The strip.
+    // The strip spans the whole clip, so the interaction's bar is in proportion to it.
     if (!ir.win || !ir.drag) {
-      var pad = Math.max(Math.round(1.5 * c.fps), Math.round((x.end - x.start) * 0.5));
-      var lo = Math.max(0, Math.min(x.start, t[0]) - pad), hi = Math.max(x.end, t[1]) + pad;
-      if (c.duration) hi = Math.min(hi, Math.floor(c.duration * c.fps));
-      ir.win = [lo, Math.max(hi, lo + 1)];
+      var hi = Math.max(x.end, t[1]) + 1;
+      if (c.duration) hi = Math.max(hi, Math.floor(c.duration * c.fps));
+      ir.win = [0, hi];
     }
     var pct = function (f) { return (100 * (f - ir.win[0]) / (ir.win[1] - ir.win[0])) + '%'; };
     var det = $('[data-pr-istrip-detected]'), tru = $('[data-pr-istrip-true]');
