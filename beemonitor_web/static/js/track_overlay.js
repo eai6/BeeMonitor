@@ -497,6 +497,7 @@
             payload.interactions = parts[1].interactions || [];
             payload.regions = parts[1].regions || [];
             payload.added = parts[1].added || [];
+            payload.added_interactions = parts[1].added_interactions || [];
             payload.groups = parts[1].groups || {};
             payload.group_options = parts[1].group_options || [];
             payload.can_regroup = !!parts[1].can_regroup;

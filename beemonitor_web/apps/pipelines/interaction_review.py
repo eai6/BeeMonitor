@@ -174,8 +174,10 @@ def review_columns(summaries_, key, row, fps):
 
 
 def counts(run, rows=None):
-    """``{interactions, reviewed, accepted, rejected, start_fixed, end_fixed}``
-    over the run's current interactions."""
+    """``{interactions, reviewed, accepted, rejected, start_fixed, end_fixed,
+    added}`` over the run's current interactions."""
+    from .models import AddedInteraction
+
     rows = interaction_rows(run) if rows is None else rows
     keys = {interaction_key(r) for r in rows}
     current = [r for k, r in _latest(run).items() if k in keys]
@@ -183,7 +185,82 @@ def counts(run, rows=None):
             "accepted": sum(r.verdict == "accepted" for r in current),
             "rejected": sum(r.verdict == "rejected" for r in current),
             "start_fixed": sum(r.true_start_frame is not None for r in current),
-            "end_fixed": sum(r.true_end_frame is not None for r in current)}
+            "end_fixed": sum(r.true_end_frame is not None for r in current),
+            "added": AddedInteraction.objects.filter(run=run).count()}
+
+
+# ── Missed interactions ──────────────────────────────────────────────────────
+
+class Duplicate(Exception):
+    """A detected interaction of the same kind and partner overlaps the one
+    being added; ``row`` is it."""
+
+    def __init__(self, row):
+        super().__init__("The system already has an interaction there.")
+        self.row = row
+
+
+def add_interaction(run, user, *, start_frame, end_frame, relation, partner, track_id="",
+                    note="", fps=None, force=False):
+    """Record an interaction the system missed. Raises ValueError on a bad
+    request and Duplicate when a detected one of the same relation and partner
+    overlaps it (unless ``force``)."""
+    from .models import AddedInteraction
+
+    if relation not in (primitives.IN_REFERENCE, primitives.NEAR):
+        raise ValueError("relation must be in_reference or near")
+    partner = str(partner or "").strip()
+    if relation == primitives.IN_REFERENCE:
+        partner = primitives.reference_id(partner) or ""
+    if not partner:
+        raise ValueError("pick the tube" if relation == primitives.IN_REFERENCE else "pick the other insect")
+    start, end = _int(start_frame), _int(end_frame)
+    if start is None or end is None or start < 0:
+        raise ValueError("an interaction needs a start and an end")
+    if end < start:
+        raise ValueError("the end must come at or after the start")
+    track_id = str(track_id or "").strip()[:32]
+    if relation == primitives.NEAR and track_id == partner:
+        raise ValueError("an insect can't be near itself")
+    if not force:
+        for raw in interaction_rows(run):
+            r = primitives.normalize_interaction(raw)
+            s, e = _int(r.get("start_frame")), _int(r.get("end_frame"))
+            if (s is not None and e is not None and r.get("relation") == relation
+                    and str(r.get("with")) == partner and s <= end and start <= e):
+                raise Duplicate(r)
+    return AddedInteraction.objects.create(
+        run=run, user=user, start_frame=start, end_frame=end, relation=relation,
+        partner=partner[:100], track_id=track_id, note=(note or "")[:200],
+        fps=fps or run_fps(run))
+
+
+def remove_added(run, user, pk):
+    """Anyone who may review the run may take one back, whoever added it."""
+    from .models import AddedInteraction
+    from .review import can_review
+
+    if not can_review(user, run):
+        return False
+    return AddedInteraction.objects.filter(run=run, pk=pk).delete()[0] > 0
+
+
+def added_rows(run):
+    """The run's added interactions as dicts the pages and CSVs read."""
+    from .models import AddedInteraction
+
+    if run is None:
+        return []
+    return [{"id": a.pk, "start_frame": a.start_frame, "end_frame": a.end_frame,
+             "relation": a.relation, "with": a.partner, "track_id": a.track_id,
+             "user": a.user.username, "user_id": a.user_id, "note": a.note}
+            for a in AddedInteraction.objects.filter(run=run).select_related("user")]
+
+
+def added_for_job(job):
+    from .review import run_for_job
+
+    return added_rows(run_for_job(job))
 
 
 # ── Metrics (the review page, memory/88 §4) ─────────────────────────────────
@@ -202,11 +279,13 @@ def _pct(part, whole):
     return round(100.0 * part / whole, 1) if whole else None
 
 
-def _summary(calls):
+def _summary(calls, added=0):
     accepted = [c for c in calls if c.verdict == "accepted"]
     rejected = len(calls) - len(accepted)
     out = {"called": len(calls), "accepted": len(accepted), "rejected": rejected,
-           "precision": _pct(len(accepted), len(calls))}
+           "added": added, "precision": _pct(len(accepted), len(calls)),
+           # Found among the interactions confirmed or added as missed.
+           "recall": _pct(len(accepted), len(accepted) + added)}
     errors = {"start": [], "end": [], "duration": []}
     right = {"start": 0, "end": 0, "both": 0}
     for c in accepted:
@@ -237,12 +316,17 @@ def batch_metrics(batch_id):
     any batch. None when nothing is called."""
     from .models import InteractionReview
 
+    from .models import AddedInteraction
+
     calls = list(InteractionReview.objects.filter(run__batch_id=batch_id))
-    if not calls:
+    added = list(AddedInteraction.objects.filter(run__batch_id=batch_id)
+                 .values_list("relation", flat=True))
+    if not calls and not added:
         return None
-    return {"all": _summary(calls),
-            "in_reference": _summary([c for c in calls if c.relation == primitives.IN_REFERENCE]),
-            "near": _summary([c for c in calls if c.relation == primitives.NEAR])}
+    out = {"all": _summary(calls, len(added))}
+    for rel in (primitives.IN_REFERENCE, primitives.NEAR):
+        out[rel] = _summary([c for c in calls if c.relation == rel], added.count(rel))
+    return out
 
 
 # ── Calls follow their interactions (memory/69) ─────────────────────────────

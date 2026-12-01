@@ -31,7 +31,9 @@ TRACKING = [{"frame": f, "track_id": 3, "cx": 0.2 if 5 <= f < 25 else 0.5, "cy":
             for f in range(40)]
 
 
-class InteractionReviewTests(TestCase):
+class _Clip(TestCase):
+    """One clip with one in-tube interaction, frames 5-24."""
+
     def setUp(self):
         self.owner = User.objects.create_user("owner", password="x")
         self.maria = User.objects.create_user("maria", password="x")
@@ -80,6 +82,9 @@ class InteractionReviewTests(TestCase):
                                        kwargs={"pk": self.job.pk, "kind": "interactions"})).content
         return list(csv.DictReader(io.StringIO(body.decode())))
 
+
+
+class InteractionReviewTests(_Clip):
     def test_there_is_an_interaction_to_call(self):
         self.assertEqual(len(self.rows), 1)
         self.assertEqual(self.row["relation"], "in_reference")
@@ -181,3 +186,64 @@ class InteractionReviewTests(TestCase):
         [x] = period.clip_interactions(clip, self.maria)
         self.assertEqual((x["key"], x["start"], x["end"], x["t"]), (self.key, 5, 24, 100.2))
         self.assertEqual((x["call"]["verdict"], x["call"]["by"]), ("rejected", "owner"))
+
+
+class MissedInteractionTests(_Clip):
+    """Interactions the system missed, from the Add missed dialog (memory/88)."""
+
+    def add(self, user, **body):
+        self.client.force_login(user)
+        return self.client.post(reverse("analysis:add_missed_event", args=[self.job.pk]),
+                                json.dumps({"kind": "interaction", **body}),
+                                content_type="application/json")
+
+    def test_add_list_export_and_remove(self):
+        from apps.pipelines.models import AddedEvent, AddedInteraction
+
+        r = self.add(self.owner, start_frame=30, end_frame=35, relation="in_reference",
+                     **{"with": "2"}, track_id="3", note="behind the leaf")
+        self.assertEqual(r.status_code, 200, r.content)
+        self.assertEqual(r.json()["counts"]["added"], 1)
+        a = AddedInteraction.objects.get()
+        self.assertEqual((a.partner, a.fps), ("reference_2", 25.0))
+        # Never an added event: event metrics don't see it.
+        self.assertFalse(AddedEvent.objects.exists())
+
+        live = self.client.get(reverse("analysis:track_overlay", args=[self.job.pk]) + "?part=events").json()
+        self.assertEqual(live["added_interactions"][0][:5], [30, 35, 3, "reference_2", "in_reference"])
+
+        rows = self.csv_rows()
+        added = [x for x in rows if x["review"] == "added"]
+        self.assertEqual(len(rows), 2)
+        self.assertEqual((added[0]["start_clip_sec"], added[0]["with"], added[0]["review_notes"]),
+                         ("1.2", "reference_2", "behind the leaf"))
+        _f, batch = aggregate.primitive_csv([self.run], "interactions")
+        self.assertEqual([x["review"] for x in batch].count("added"), 1)
+
+        r = self.add(self.maria, remove=a.pk)
+        self.assertEqual(r.status_code, 404)  # not a reviewer of this batch
+        r = self.add(self.owner, remove=a.pk)
+        self.assertTrue(r.json()["removed"])
+
+    def test_overlapping_a_detected_one_asks_first(self):
+        r = self.add(self.owner, start_frame=20, end_frame=30, relation="in_reference", **{"with": "1"})
+        self.assertEqual((r.status_code, r.json()["near"]["frame"]), (409, 5))
+        r = self.add(self.owner, start_frame=20, end_frame=30, relation="in_reference",
+                     **{"with": "1"}, force=True)
+        self.assertEqual(r.status_code, 200)
+
+    def test_bad_requests(self):
+        self.assertEqual(self.add(self.owner, start_frame=30, end_frame=20, relation="in_reference",
+                                  **{"with": "2"}).status_code, 400)
+        self.assertEqual(self.add(self.owner, start_frame=30, end_frame=32, relation="near",
+                                  **{"with": "3"}, track_id="3").status_code, 400)
+        self.assertEqual(self.add(self.owner, start_frame=30, end_frame=32,
+                                  relation="near").status_code, 400)
+
+    def test_recall_counts_the_added(self):
+        self.call(self.owner, "accepted")
+        self.add(self.owner, start_frame=30, end_frame=35, relation="near", **{"with": "4"}, track_id="3")
+        m = interaction_review.batch_metrics(self.batch)
+        self.assertEqual((m["all"]["recall"], m["all"]["added"]), (50.0, 1))
+        self.assertEqual((m["in_reference"]["recall"], m["near"]["recall"], m["near"]["added"]),
+                         (100.0, 0.0, 1))

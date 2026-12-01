@@ -1,5 +1,6 @@
-// Add an event the system missed (memory/62 §3b), shared by the clip page and
-// period review.
+// Add an event the system missed (memory/62 §3b), or an interaction
+// (memory/88: "interaction", with a tube or another insect, from a start to an
+// end). Used by the clip page.
 //
 //   var adder = AddMissed({stage, video, ov, rotated, context, onSaved, status});
 //   adder.open();       // pause on the current frame and show the card
@@ -10,7 +11,7 @@
 (function (global) {
   'use strict';
 
-  var ACTIONS = ['exit', 'enter', 'stay'];
+  var ACTIONS = ['exit', 'enter', 'stay', 'interaction'];
 
   function inPolygon(x, y, pts) {
     var inside = false;
@@ -40,7 +41,9 @@
     card.setAttribute('aria-label', 'Add an event the system missed');
     stage.appendChild(card);
 
-    var st = null;   // {frame, action, reference, track, end, note}
+    // {frame, action, reference, track, end, note}; an interaction adds
+    // relation (in_reference | near) and partner (the other insect's track).
+    var st = null;
 
     function fmt(frame) {
       var sec = frame / ((ov && ov.fps()) || 25), m = Math.floor(sec / 60), s = sec - m * 60;
@@ -57,10 +60,26 @@
       return b;
     }
 
+    function insectRow() {
+      var row = el('div', 'flex flex-wrap items-center gap-2');
+      row.appendChild(el('span', 'w-14 text-gray-300', 'Insect'));
+      visible.filter(function (v) { return !v.lost; }).slice(0, 6).forEach(function (v) {
+        row.appendChild(chip('track ' + v.id, st.track === String(v.id), function () {
+          st.track = String(v.id);
+          if (st.partner === st.track) st.partner = '';
+          render();
+        }));
+      });
+      row.appendChild(chip('Not tracked', st.track === '', function () { st.track = ''; render(); }));
+      card.appendChild(row);
+    }
+
     function render(message, duplicate) {
       card.innerHTML = '';
       var head = el('div', 'flex items-baseline justify-between gap-3');
-      head.appendChild(el('strong', 'text-[15px]', 'Add a missed event at ' + fmt(st.frame)));
+      var inter = st.action === 'interaction';
+      head.appendChild(el('strong', 'text-[15px]', inter ? 'Add a missed interaction from ' + fmt(st.frame)
+                                                         : 'Add a missed event at ' + fmt(st.frame)));
       head.appendChild(el('span', 'font-mono text-xs text-gray-300', 'frame ' + st.frame));
       card.appendChild(head);
 
@@ -71,7 +90,25 @@
       });
       card.appendChild(row);
 
+      // An interaction: the insect first, then what it was with.
+      if (inter) {
+        insectRow();
+        row = el('div', 'flex flex-wrap items-center gap-2');
+        row.appendChild(el('span', 'w-14 text-gray-300', 'With'));
+        row.appendChild(chip('a tube', st.relation === 'in_reference', function () { st.relation = 'in_reference'; render(); }));
+        row.appendChild(chip('another insect', st.relation === 'near', function () { st.relation = 'near'; render(); }));
+        card.appendChild(row);
+      }
+
       row = el('div', 'flex flex-wrap items-center gap-2');
+      if (inter && st.relation === 'near') {
+        row.appendChild(el('span', 'w-14 text-gray-300', 'Other insect'));
+        var others = visible.filter(function (v) { return !v.lost && String(v.id) !== st.track; }).slice(0, 6);
+        if (!others.length) row.appendChild(el('span', 'text-gray-300', 'no other insect on screen: step to a frame with both'));
+        others.forEach(function (v) {
+          row.appendChild(chip('track ' + v.id, st.partner === String(v.id), function () { st.partner = String(v.id); render(); }));
+        });
+      } else {
       row.appendChild(el('span', 'w-14 text-gray-300', 'Tube'));
       row.appendChild(el('strong', '', st.reference ? 'tube ' + tubeName(st.reference) : 'none yet'));
       row.appendChild(el('span', 'text-gray-300', 'Click a tube on the video, or type its number:'));
@@ -81,17 +118,22 @@
       input.value = tubeName(st.reference);
       input.addEventListener('change', function () { st.reference = input.value ? 'reference_' + input.value.trim() : ''; render(); });
       row.appendChild(input);
+      }
       card.appendChild(row);
 
-      row = el('div', 'flex flex-wrap items-center gap-2');
-      row.appendChild(el('span', 'w-14 text-gray-300', 'Insect'));
-      visible.filter(function (v) { return !v.lost; }).slice(0, 6).forEach(function (v) {
-        row.appendChild(chip('track ' + v.id, st.track === String(v.id), function () { st.track = String(v.id); render(); }));
-      });
-      row.appendChild(chip('Not tracked', st.track === '', function () { st.track = ''; render(); }));
-      card.appendChild(row);
+      if (!inter) insectRow();
 
-      if (st.action === 'stay') {
+      if (inter) {
+        row = el('div', 'flex flex-wrap items-center gap-2');
+        row.appendChild(el('span', 'w-14 text-gray-300', 'From'));
+        row.appendChild(el('span', 'font-mono', fmt(st.frame)));
+        var startBtn = el('button', 'h-8 px-3 rounded-full border border-gray-400 hover:bg-gray-800', 'Start here');
+        startBtn.type = 'button';
+        startBtn.addEventListener('click', function () { video.pause(); if (ov) st.frame = ov.frame(); render(); });
+        row.appendChild(startBtn);
+        card.appendChild(row);
+      }
+      if (st.action === 'stay' || inter) {
         row = el('div', 'flex flex-wrap items-center gap-2');
         row.appendChild(el('span', 'w-14 text-gray-300', 'Until'));
         row.appendChild(el('span', 'font-mono', st.end != null ? fmt(st.end) : 'play on, then'));
@@ -117,14 +159,44 @@
       cancel.addEventListener('click', close);
       actions.appendChild(cancel);
       var save = el('button', 'h-11 px-5 rounded bg-amber-700 hover:bg-amber-800 font-bold',
-        duplicate ? 'Add anyway' : 'Add event');
+        duplicate ? 'Add anyway' : (inter ? 'Add interaction' : 'Add event'));
       save.type = 'button';
       save.addEventListener('click', function () { submit(!!duplicate); });
       actions.appendChild(save);
       card.appendChild(actions);
     }
 
+    function submitInteraction(force) {
+      var near = st.relation === 'near';
+      if (!near && !st.reference) { render('Pick the tube first.'); return; }
+      if (near && !st.partner) { render('Pick the other insect first.'); return; }
+      if (st.end == null) { render('Play on and press End here to mark when it ended.'); return; }
+      if (st.end < st.frame) { render('The end must come after the start.'); return; }
+      var ctx = o.context(), partner = near ? st.partner : st.reference;
+      fetch(ctx.url, {
+        method: 'POST', credentials: 'same-origin',
+        headers: {'Content-Type': 'application/json', 'X-CSRFToken': ctx.csrf},
+        body: JSON.stringify({kind: 'interaction', start_frame: st.frame, end_frame: st.end,
+                              relation: st.relation, 'with': partner, track_id: st.track || '',
+                              note: st.note || '', force: force})
+      }).then(function (r) { return r.json(); }).then(function (d) {
+        if (d.duplicate) {
+          render('The system already has this ' + (near ? 'insect pair' : 'tube') + ' from ' +
+                 fmt(d.near.frame) + ' to ' + fmt(d.near.end_frame) +
+                 (d.near.track_id !== '' && d.near.track_id != null ? ' (track ' + d.near.track_id + ')' : '') +
+                 '. Call that one instead, or is this a different interaction?', true);
+          return;
+        }
+        if (!d.ok) { render(d.error || 'Could not add it.'); return; }
+        var saved = {kind: 'interaction', start_frame: st.frame, end_frame: st.end,
+                     relation: st.relation, 'with': partner, track_id: st.track || ''};
+        close();
+        if (o.onSaved) o.onSaved(d, saved);
+      }).catch(function () { render('Could not add it.'); });
+    }
+
     function submit(force) {
+      if (st.action === 'interaction') { submitInteraction(force); return; }
       if (!st.reference) { render('Pick the tube first.'); return; }
       if (st.action === 'stay' && st.end == null) { render('Play on and press End here to mark when the stay ended.'); return; }
       var ctx = o.context();
@@ -170,7 +242,8 @@
 
     function open() {
       video.pause();
-      st = {frame: ov ? ov.frame() : 0, action: 'enter', reference: '', track: null, end: null, note: ''};
+      st = {frame: ov ? ov.frame() : 0, action: 'enter', reference: '', track: null, end: null, note: '',
+            relation: 'in_reference', partner: ''};
       if (ov) ov.set({regions: true});
       render();
       card.hidden = false;

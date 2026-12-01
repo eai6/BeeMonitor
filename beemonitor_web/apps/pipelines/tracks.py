@@ -235,8 +235,9 @@ def primitive_with_identity(kind, rows, by_track, fps=None, start=None, reviews=
 
     ``reviews`` (``review.event_summaries``, or for interactions
     ``interaction_review.summaries``) fills a row's review columns;
-    ``added`` (``review.added_rows``) appends the events reviewers said the
-    system missed, as rows with review = added (memory/62 §3b)."""
+    ``added`` (``review.added_rows``, or ``interaction_review.added_rows``)
+    appends what reviewers said the system missed, as rows with review = added
+    (memory/62 §3b, memory/88)."""
     from . import primitives
     from .review import event_key, review_columns
 
@@ -270,4 +271,22 @@ def primitive_with_identity(kind, rows, by_track, fps=None, start=None, reviews=
             exported.update(review="added", reviewed_by=a["user"], review_notes=a["note"])
             out.append(exported)
         out.sort(key=lambda r: (r.get("clip_sec") is None, r.get("clip_sec") or 0))
+    if kind == "interactions" and added:
+        # Interactions reviewers said the system missed (memory/88).
+        for a in added:
+            row = {"start_frame": a["start_frame"], "end_frame": a["end_frame"],
+                   "track_id": a["track_id"], "with": a["with"], "relation": a["relation"],
+                   "duration_sec": (round((a["end_frame"] - a["start_frame"] + 1) / float(fps), 3)
+                                    if fps else "")}
+            exported = dict(primitives.export_rows("interactions", [row], fps, start)[0])
+            exported.update(identity(by_track.get(_key(a["track_id"])) if a["track_id"] else None))
+            near = a["relation"] == primitives.NEAR
+            other = identity(by_track.get(_key(a["with"]))) if near else {}
+            exported.update(with_species=other.get("species", ""),
+                            with_marker_id=other.get("marker_id", ""),
+                            review="added", reviewed_by=a["user"], review_notes=a["note"],
+                            true_start_clip_sec=exported.get("start_clip_sec", ""),
+                            true_end_clip_sec=exported.get("end_clip_sec", ""))
+            out.append(exported)
+        out.sort(key=lambda r: (r.get("start_clip_sec") is None, r.get("start_clip_sec") or 0))
     return out

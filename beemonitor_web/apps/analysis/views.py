@@ -1788,7 +1788,8 @@ class JobResultsView(LoginRequiredMixin, TemplateView):
         ctx["interactions_data"] = _rows_as_table(
             track_tables.primitive_with_identity(
                 "interactions", pipeline_executors.primitives_for_job(job, "interactions"),
-                by_track, fps, start, reviews=interaction_review.summaries_for_job(job)),
+                by_track, fps, start, reviews=interaction_review.summaries_for_job(job),
+                added=interaction_review.added_for_job(job)),
             list(primitives.INTERACTION_FIELDS) + track_tables.IDENTITY_FIELDS
             + ["with_species", "with_marker_id"])
         from apps.pipelines import review as event_review
@@ -2239,8 +2240,18 @@ def overlay_live(job, user=None):
             yours = uid is not None and uid == a["user_id"]
             added.append([a["frame"], _int(a["track_id"]), a["action"], a["reference"],
                           a["end_frame"], a["id"], a["user"], yours, removable])
+    # Interactions reviewers added as missed (memory/88): [start, end,
+    # track|null, with, relation, id, by, yours, removable].
+    added_interactions = []
+    if run is not None:
+        for a in interaction_review.added_rows(run):
+            yours = uid is not None and uid == a["user_id"]
+            other = _int(a["with"]) if a["relation"] == primitives.NEAR else a["with"]
+            added_interactions.append([a["start_frame"], a["end_frame"], _int(a["track_id"]),
+                                       other, a["relation"], a["id"], a["user"], yours, removable])
     return {"events": events, "interactions": interactions, "regions": regions,
-            "added": added, "style": STYLE, **_overlay_groups(run, user)}
+            "added": added, "added_interactions": added_interactions, "style": STYLE,
+            **_overlay_groups(run, user)}
 
 
 def _overlay_groups(run, user):
@@ -2423,11 +2434,17 @@ class AddMissedEventView(LoginRequiredMixin, View):
     "force"}`` adds; ``{"remove": id}`` removes. Adding next to a detected
     event of the same tube and action (within 2 s) is refused with
     ``duplicate`` until the reviewer confirms with ``force``.
+
+    ``"kind": "interaction"`` does the same for a missed interaction (memory/88):
+    ``{"start_frame", "end_frame", "relation", "with", "track_id", "note",
+    "force"}`` adds, ``{"remove": id}`` removes; a detected one of the same
+    relation and partner overlapping it is a ``duplicate``.
     """
 
     def post(self, request, pk):
         import json as _json
 
+        from apps.pipelines import interaction_review
         from apps.pipelines import review as event_review
         from apps.pipelines.ops import fps_with_source
 
@@ -2439,6 +2456,8 @@ class AddMissedEventView(LoginRequiredMixin, View):
             body = _json.loads(request.body or b"{}")
         except ValueError:
             return JsonResponse({"ok": False, "error": "bad JSON"}, status=400)
+        if body.get("kind") == "interaction":
+            return self._interaction(request, job, run, body)
         if body.get("remove") is not None:
             gone = event_review.remove_added(run, request.user, body["remove"])
             return JsonResponse({"ok": gone, "removed": gone,
@@ -2460,6 +2479,32 @@ class AddMissedEventView(LoginRequiredMixin, View):
             return JsonResponse({"ok": False, "error": str(e)}, status=400)
         return JsonResponse({"ok": True, "id": added.pk, "reference": added.reference,
                              "counts": event_review.event_review_counts(run)})
+
+    def _interaction(self, request, job, run, body):
+        from apps.pipelines import interaction_review
+        from apps.pipelines.ops import fps_with_source
+
+        if body.get("remove") is not None:
+            gone = interaction_review.remove_added(run, request.user, body["remove"])
+            return JsonResponse({"ok": gone, "removed": gone,
+                                 "counts": interaction_review.counts(run)},
+                                status=200 if gone else 404)
+        result = getattr(job, "result", None)
+        fps = fps_with_source((result.summary_stats if result else {}) or {}, job.video)[0]
+        try:
+            added = interaction_review.add_interaction(
+                run, request.user, start_frame=body.get("start_frame"),
+                end_frame=body.get("end_frame"), relation=body.get("relation"),
+                partner=body.get("with"), track_id=body.get("track_id") or "",
+                note=body.get("note") or "", fps=fps, force=bool(body.get("force")))
+        except interaction_review.Duplicate as d:
+            return JsonResponse({"ok": False, "duplicate": True, "error": str(d),
+                                 "near": {"frame": d.row.get("start_frame"),
+                                          "end_frame": d.row.get("end_frame"),
+                                          "track_id": d.row.get("track_id")}}, status=409)
+        except ValueError as e:
+            return JsonResponse({"ok": False, "error": str(e)}, status=400)
+        return JsonResponse({"ok": True, "id": added.pk, "counts": interaction_review.counts(run)})
 
 
 class JobPrimitiveCsvView(LoginRequiredMixin, View):
@@ -2515,7 +2560,8 @@ class JobPrimitiveCsvView(LoginRequiredMixin, View):
                 kind, pipeline_executors.primitives_for_job(job, kind), by_track, fps, start,
                 reviews=(event_review.summaries_for_job(job) if kind == "events"
                          else interaction_review.summaries_for_job(job)),
-                added=event_review.added_for_job(job) if kind == "events" else None)
+                added=(event_review.added_for_job(job) if kind == "events"
+                       else interaction_review.added_for_job(job)))
             if kind == "events":
                 done = "true" if run and run.pk in event_review.reviewed_runs([run]) else "false"
                 rows = [{**r, "clip_reviewed": done} for r in rows]

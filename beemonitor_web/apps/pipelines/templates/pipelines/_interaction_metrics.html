@@ -8,6 +8,7 @@
           <th class="font-medium pr-4 py-1">Kind</th>
           <th class="font-medium pr-4 py-1">Called</th>
           <th class="font-medium pr-4 py-1">Precision</th>
+          <th class="font-medium pr-4 py-1">Recall</th>
           <th class="font-medium pr-4 py-1">Start right</th>
           <th class="font-medium pr-4 py-1">End right</th>
           <th class="font-medium pr-4 py-1">Both right</th>
@@ -17,11 +18,12 @@
         </tr>
       </thead>
       <tbody>
-        {% for label, m in im.items %}{% if m.called %}
+        {% for label, m in im.items %}{% if m.called or m.added %}
         <tr class="border-t border-gray-100">
           <td class="pr-4 py-1.5">{% if label == "all" %}All{% elif label == "in_reference" %}In a tube{% else %}Near another insect{% endif %}</td>
-          <td class="pr-4 py-1.5">{{ m.called }} <span class="text-xs text-gray-600">(<span class="text-green-700">{{ m.accepted }} real</span> · <span class="text-red-700">{{ m.rejected }} not</span>)</span></td>
+          <td class="pr-4 py-1.5">{{ m.called }} <span class="text-xs text-gray-600">(<span class="text-green-700">{{ m.accepted }} real</span> · <span class="text-red-700">{{ m.rejected }} not</span>{% if m.added %} · {{ m.added }} added{% endif %})</span></td>
           <td class="pr-4 py-1.5 font-semibold">{% if m.precision is not None %}{{ m.precision }}%{% else %}—{% endif %}</td>
+          <td class="pr-4 py-1.5 font-semibold">{% if m.recall is not None %}{{ m.recall }}%{% else %}—{% endif %}</td>
           <td class="pr-4 py-1.5">{% if m.start_right is not None %}{{ m.start_right }}%{% else %}—{% endif %}</td>
           <td class="pr-4 py-1.5">{% if m.end_right is not None %}{{ m.end_right }}%{% else %}—{% endif %}</td>
           <td class="pr-4 py-1.5">{% if m.both_right is not None %}{{ m.both_right }}%{% else %}—{% endif %}</td>
@@ -33,5 +35,5 @@
       </tbody>
     </table>
   </div>
-  <p class="text-xs text-gray-600">Precision: real among the interactions called. Right: the reviewer kept the detected frame. The errors are over the real ones, in seconds, with an end called Right counted as 0 s off. Review data only: the detected interactions and their durations are unchanged.</p>
+  <p class="text-xs text-gray-600">Precision: real among the interactions called. Recall: found among the real ones and those added as missed. Right: the reviewer kept the detected frame. The errors are over the real ones, in seconds, with an end called Right counted as 0 s off. Review data only: the detected interactions and their durations are unchanged.</p>
 </section>

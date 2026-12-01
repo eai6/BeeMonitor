@@ -481,6 +481,35 @@ class InteractionReview(models.Model):
         return f"{self.user} {self.verdict} {self.interaction_key}"
 
 
+class AddedInteraction(models.Model):
+    """An interaction a reviewer says the system missed (memory/88).
+
+    Kept apart from ``AddedEvent`` so it never counts in an event's metrics,
+    and never mixed into the detected rows: the Interactions CSV lists it
+    beside them with review = added, and it gives the interaction recall.
+    """
+
+    run = models.ForeignKey(PipelineRun, on_delete=models.CASCADE,
+                            related_name="added_interactions")
+    start_frame = models.IntegerField()
+    end_frame = models.IntegerField()
+    relation = models.CharField(max_length=16)               # in_reference | near
+    partner = models.CharField(max_length=100)               # a reference, or a track
+    track_id = models.CharField(max_length=32, blank=True)   # blank = not tracked
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE,
+                             related_name="added_interactions")
+    note = models.CharField(max_length=200, blank=True)
+    fps = models.FloatField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["start_frame", "pk"]
+        indexes = [models.Index(fields=["run", "start_frame"], name="addint_run_start")]
+
+    def __str__(self):
+        return f"{self.user} added {self.relation} {self.partner} @ {self.start_frame}"
+
+
 class ClipReview(models.Model):
     """A reviewer watched this clip and is done with it (memory/62): its events
     are called and anything missed was added. The only way a clip with no

@@ -91,6 +91,13 @@ overlaps it most (≥ 50 % overlap), when exactly one does (extends `retrack/vot
   **Interactions**, beside Events and Trips: one at a time, Play ±1 s, Yes/No (Y/N), reasons,
   Start/End Right / Set here, the same drag strip, Previous/Next/Next unreviewed (U), keys [ ].
   Payload: `period.clip_interactions` → each clip's `interactions` + `ireview_url`.
+- **Missed interactions** (2026-11-30, asked): the Add missed dialog (clip page) has an
+  "interaction" choice: insect, with a tube or another insect, From (Start here) and Until
+  (End here). `AddedInteraction` (migration 0033), kept apart from `AddedEvent` so event
+  metrics never see it. Same endpoint with `kind: "interaction"`; a detected one of the same
+  relation and partner overlapping it asks first (409 duplicate, `force`). Shown dashed under
+  Interactions near now with Remove; Interactions CSV rows with review = added; metrics card
+  gains Recall = real / (real + added). Not on the review page's own add form (events only).
 - Tests: `apps/pipelines/tests/test_interaction_review.py`; a jsdom drive of the player.
 
 ## Open questions (were)

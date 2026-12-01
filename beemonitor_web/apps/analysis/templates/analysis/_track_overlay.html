@@ -18,7 +18,7 @@
     {% csrf_token %}
     <div class="flex flex-wrap items-center gap-3 text-sm">
       <span data-rv-progress class="text-gray-700"></span>
-      <button type="button" data-am-open class="h-10 px-3 rounded border border-amber-700 text-amber-800 hover:bg-amber-50 font-semibold" title="An insect went in or came out and the system didn't catch it">+ Add missed event (A)</button>
+      <button type="button" data-am-open class="h-10 px-3 rounded border border-amber-700 text-amber-800 hover:bg-amber-50 font-semibold" title="An insect went in, came out, stayed or was at a tube or another insect, and the system didn't catch it">+ Add missed (A)</button>
       {# Done with this clip: counts it as reviewed even with nothing to vote on. #}
       <button type="button" data-rv-done data-url="{% url 'analysis:clip_reviewed' job.pk %}{{ run_q }}" aria-pressed="{{ clip_reviewed|yesno:'true,false' }}"
               class="h-10 px-3 rounded border font-semibold {% if clip_reviewed %}border-green-700 bg-green-50 text-green-800{% else %}border-gray-300 bg-white text-gray-800 hover:bg-gray-50{% endif %}"
@@ -89,8 +89,8 @@
           <span class="font-semibold" style="color:#6d28d9">stay</span> (its length). Click a mark to jump there<span data-ov-lanes-hint hidden>; click a tube to show only its events on the video. The counts are exits / entries</span>.</p>
       </div>
 
-      {# One interaction's start and end, close up (memory/88): drag an end to
-         where the insect really arrived or left; the video follows the drag. #}
+      {% comment %}One interaction's start and end, close up (memory/88): drag an end to
+         where the insect really arrived or left; the video follows the drag.{% endcomment %}
       <div data-ov-istrip hidden class="flex flex-col gap-1.5 rounded border border-gray-200 p-3">
         <div class="flex flex-wrap items-center gap-2 text-sm">
           <span class="font-semibold">Interaction</span>
@@ -387,7 +387,9 @@
     el.textContent = reviewed.length + ' of ' + evs.length + ' events reviewed' +
       (rejected ? ' · ' + rejected + ' rejected' : '') + (added ? ' · ' + added + ' added' : '') +
       (ints.length ? ' · ' + icalled.length + ' of ' + ints.length + ' interactions' +
-        (ifixed ? ' (' + ifixed + ' with an end fixed)' : '') : '');
+        (ifixed ? ' (' + ifixed + ' with an end fixed)' : '') : '') +
+      ((d.added_interactions || []).length ? ' · ' + d.added_interactions.length + ' interaction' +
+        (d.added_interactions.length === 1 ? '' : 's') + ' added' : '');
   }
   function vote(e, verdict, reason) {
     var v = (e[7] === verdict && reason == null) ? null : verdict;
@@ -504,19 +506,21 @@
   function renderINear(frame) {
     var wrap = $('[data-ov-inear-wrap]'), box = $('[data-ov-inear]'), d = ov.data();
     if (!wrap || !d) return;
-    var all = d.interactions || [];
-    wrap.hidden = !all.length;
-    if (!all.length) return;
+    var all = d.interactions || [], addedI = d.added_interactions || [];
+    wrap.hidden = !all.length && !addedI.length;
+    if (wrap.hidden) return;
     var w = 5 * ov.fps();
+    var nearAdded = addedI.filter(function (a) { return a[1] >= frame - w && a[0] <= frame + w; });
     var rows = all.filter(function (r) {
       return r[6] === iSelected || (r[1] >= frame - w && r[0] <= frame + w);
     }).sort(function (a, b) { return a[0] - b[0]; }).slice(0, 6);
-    var key = rows.map(function (r) { return r[6] + JSON.stringify(r[7]); }).join(',') + '/' + iSelected;
+    var key = rows.map(function (r) { return r[6] + JSON.stringify(r[7]); }).join(',') + '/' + iSelected +
+      '/' + nearAdded.map(function (a) { return a[5]; }).join(',');
     if (key === iNearKey) return;
     iNearKey = key;
     $('[data-ov-ikeys]').hidden = !ireviewUrl;
     box.innerHTML = '';
-    if (!rows.length) { box.innerHTML = '<span class="text-gray-500">None within 5 s</span>'; return; }
+    if (!rows.length && !nearAdded.length) { box.innerHTML = '<span class="text-gray-500">None within 5 s</span>'; return; }
     rows.forEach(function (r) {
       var c = iCall(r) || {};
       var card = document.createElement('div');
@@ -568,6 +572,35 @@
         card.appendChild(reasons);
       }
       box.appendChild(card);
+    });
+    // Added as missed (memory/88): dashed, removable by any reviewer.
+    nearAdded.forEach(function (a) {
+      var row = document.createElement('div');
+      row.className = 'flex items-center gap-2 rounded border-2 border-dashed border-amber-400 p-2';
+      var b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'flex flex-col text-left hover:underline min-h-[28px] flex-1 min-w-0';
+      b.innerHTML = '<span class="font-mono text-gray-600"></span><span class="italic text-amber-900"></span>';
+      b.children[0].textContent = fmt(sec(a[0])) + ' \u2192 ' + fmt(sec(a[1]));
+      b.children[1].textContent = (a[2] != null ? 'track ' + a[2] : 'not tracked') + ' ' +
+        (a[4] === 'in_reference' ? 'in tube ' + tubeName(a[3]) : 'near track ' + a[3]) +
+        ' · added by ' + (a[7] ? 'you' : a[6]);
+      b.addEventListener('click', function () { seekTo(a[0]); });
+      row.appendChild(b);
+      if (ireviewUrl && a[8]) {
+        var rm = document.createElement('button');
+        rm.type = 'button';
+        rm.className = 'h-9 px-2 rounded text-xs border border-gray-300 bg-white hover:bg-gray-50';
+        rm.textContent = 'Remove';
+        rm.setAttribute('aria-label', 'Remove the interaction ' + (a[7] ? 'you' : a[6]) + ' added at ' + fmt(sec(a[0])));
+        rm.addEventListener('click', function () {
+          fetch(addUrl, {method: 'POST', credentials: 'same-origin',
+            headers: {'Content-Type': 'application/json', 'X-CSRFToken': csrfToken()},
+            body: JSON.stringify({kind: 'interaction', remove: a[5]})}).then(refreshLive);
+        });
+        row.appendChild(rm);
+      }
+      box.appendChild(row);
     });
   }
 
@@ -735,6 +768,7 @@
           d.added = live.added || [];
           d.events = live.events || [];
           d.interactions = live.interactions || [];
+          d.added_interactions = live.added_interactions || [];
           d.groups = live.groups || {};
           d.group_options = live.group_options || [];
           d.can_regroup = !!live.can_regroup;
@@ -818,7 +852,12 @@
   var adder = (addUrl && window.AddMissed) ? AddMissed({
     stage: stage, video: video, ov: ov, rotated: rotated,
     context: function () { return {url: addUrl, csrf: csrfToken()}; },
-    onSaved: function () { status.textContent = 'Added. It shows dashed on the lanes and in the Events CSV as review = added.'; refreshLive(); }
+    onSaved: function (d, saved) {
+      status.textContent = saved && saved.kind === 'interaction'
+        ? 'Added. It shows dashed under Interactions near now and in the Interactions CSV as review = added.'
+        : 'Added. It shows dashed on the lanes and in the Events CSV as review = added.';
+      refreshLive();
+    }
   }) : null;
   if (adder) {
     root.querySelector('[data-am-open]').addEventListener('click', adder.open);
