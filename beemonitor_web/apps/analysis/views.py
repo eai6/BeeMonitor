@@ -1807,8 +1807,11 @@ class JobResultsView(LoginRequiredMixin, TemplateView):
         # Event review (memory/62): who may vote here, and how far it got.
         from apps.pipelines import review as event_review
         review_run = event_review.run_for_job(job)
-        ctx["can_review"] = bool(review_run and "events" in ctx["measured"]
-                                 and event_review.can_review(self.request.user, review_run))
+        may_review = bool(review_run and event_review.can_review(self.request.user, review_run))
+        ctx["can_review"] = may_review and "events" in ctx["measured"]
+        # Interactions are reviewed whether or not the pipeline has an Events
+        # step (memory/88): an interactions-only pipeline has them alone.
+        ctx["can_review_interactions"] = may_review and "interactions" in ctx["measured"]
         ctx["review_counts"] = (event_review.event_review_counts(review_run)
                                 if review_run and "events" in ctx["measured"] else None)
         from apps.pipelines import period

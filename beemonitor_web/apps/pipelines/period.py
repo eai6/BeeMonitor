@@ -56,7 +56,7 @@ def visible_video_ids(user, candidate_ids):
 
 def runs_for_videos(videos):
     """``{video pk: (job, run)}``: each clip's latest completed run that has an
-    Events step, found through the clip's finished GPU jobs."""
+    Events or an Interactions step (memory/88), found through the clip's finished GPU jobs."""
     from apps.analysis.models import Job
 
     from .aggregate import analyzer_outputs, run_job_id
@@ -76,7 +76,7 @@ def runs_for_videos(videos):
     by_job = {}                             # a job re-used by later runs: the newest
     for run in runsummary.slim_runs(runs):  # chosen from slim copies (memory/76)
         jid = run_job_id(run)
-        if jid is not None and any(k == "events" for k, _o in analyzer_outputs(run)):
+        if jid is not None and any(k in ("events", "interactions") for k, _o in analyzer_outputs(run)):
             by_job.setdefault(jid, run)
     out = {}
     for job in jobs:                        # newest first
@@ -96,7 +96,7 @@ def _whole(out):
 
 def batch_runs(batch_id, light=False):
     """``{video pk: (job, run)}`` for a batch's completed runs with an Events
-    step. A clip can have several runs (a re-run re-uses its GPU job), and a
+    or an Interactions step (memory/88). A clip can have several runs (a re-run re-uses its GPU job), and a
     period opened from a batch must show, and take votes on, that batch's.
     ``light``: the jobs without their results, for thousands of clips."""
     from apps.analysis.models import Job
@@ -108,7 +108,7 @@ def batch_runs(batch_id, light=False):
     for run in runsummary.slim_runs(
             PipelineRun.objects.filter(batch_id=batch_id, status=PipelineRun.Status.COMPLETED)):
         jid = run_job_id(run)
-        if jid is not None and any(k == "events" for k, _o in analyzer_outputs(run)):
+        if jid is not None and any(k in ("events", "interactions") for k, _o in analyzer_outputs(run)):
             runs[jid] = run
     out = {}
     jobs = Job.objects.filter(pk__in=runs, status="completed")

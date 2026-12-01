@@ -1063,8 +1063,10 @@
   paintActions();
   if (!P.clips.length) {
     paintModes();
-    status.textContent = 'No analysed clips with an Events step on this day.';
+    status.textContent = 'No analysed clips with an Events or Interactions step on this day.';
   } else {
+    // A pipeline with interactions and no events opens on its interactions.
+    if (mode === 'events' && !allEvents().length && allInteractions().length) mode = 'interactions';
     setMode(mode);
     if (!evr.on && !trip.on && !ir.on) loadClip(0, 0, false);
   }

@@ -7,22 +7,23 @@
 {% endcomment %}
 <section class="bg-white shadow rounded-lg mb-8" id="track-overlay"
          data-overlay="{{ overlay_url }}"
-         {% if can_review %}data-review-url="{% url 'analysis:event_review' job.pk %}{{ run_q }}"
-         data-add-url="{% url 'analysis:add_missed_event' job.pk %}{{ run_q }}"
-         data-ireview-url="{% url 'analysis:interaction_review' job.pk %}{{ run_q }}"{% endif %}
+         {% if can_review %}data-review-url="{% url 'analysis:event_review' job.pk %}{{ run_q }}"{% endif %}
+         {% if can_review or can_review_interactions %}data-add-url="{% url 'analysis:add_missed_event' job.pk %}{{ run_q }}"
+         data-add-kinds="{% if can_review %}events{% endif %}{% if can_review and can_review_interactions %},{% endif %}{% if can_review_interactions %}interactions{% endif %}"{% endif %}
+         {% if can_review_interactions %}data-ireview-url="{% url 'analysis:interaction_review' job.pk %}{{ run_q }}"{% endif %}
          data-crops-url="{% url 'analysis:track_crops' job.pk 0 %}{{ run_q }}"
          data-group-url="{% url 'analysis:track_group' job.pk %}{{ run_q }}">
   <div class="px-6 py-3 border-b border-gray-200 flex flex-wrap gap-3 justify-between items-center">
     <h2 class="text-lg font-medium text-gray-900">Video with tracks</h2>
-    {% if can_review %}
+    {% if can_review or can_review_interactions %}
     {% csrf_token %}
     <div class="flex flex-wrap items-center gap-3 text-sm">
       <span data-rv-progress class="text-gray-700"></span>
       <button type="button" data-am-open class="h-10 px-3 rounded border border-amber-700 text-amber-800 hover:bg-amber-50 font-semibold" title="An insect went in, came out, stayed or was at a tube or another insect, and the system didn't catch it">+ Add missed (A)</button>
       {# Done with this clip: counts it as reviewed even with nothing to vote on. #}
-      <button type="button" data-rv-done data-url="{% url 'analysis:clip_reviewed' job.pk %}{{ run_q }}" aria-pressed="{{ clip_reviewed|yesno:'true,false' }}"
+      {% if can_review %}<button type="button" data-rv-done data-url="{% url 'analysis:clip_reviewed' job.pk %}{{ run_q }}" aria-pressed="{{ clip_reviewed|yesno:'true,false' }}"
               class="h-10 px-3 rounded border font-semibold {% if clip_reviewed %}border-green-700 bg-green-50 text-green-800{% else %}border-gray-300 bg-white text-gray-800 hover:bg-gray-50{% endif %}"
-              title="You've watched this clip: its events are called and anything missed is added">{% if clip_reviewed %}✓ Clip reviewed{% else %}Mark clip reviewed{% endif %}</button>
+              title="You've watched this clip: its events are called and anything missed is added">{% if clip_reviewed %}✓ Clip reviewed{% else %}Mark clip reviewed{% endif %}</button>{% endif %}
     </div>
     {% endif %}
     <div class="flex items-center gap-3 text-sm">
@@ -228,7 +229,7 @@
 {% endif %}
 </section>
 <script src="{% static 'js/track_overlay.js' %}"></script>
-{% if can_review %}<script src="{% static 'js/add_missed.js' %}"></script>{% endif %}
+{% if can_review or can_review_interactions %}<script src="{% static 'js/add_missed.js' %}"></script>{% endif %}
 <script>
 (function () {
   var root = document.getElementById('track-overlay');
@@ -384,11 +385,12 @@
     var ints = d.interactions || [];
     var icalled = ints.filter(function (r) { return r[7]; });
     var ifixed = icalled.filter(function (r) { return r[7].true_start != null || r[7].true_end != null; }).length;
-    el.textContent = reviewed.length + ' of ' + evs.length + ' events reviewed' +
-      (rejected ? ' · ' + rejected + ' rejected' : '') + (added ? ' · ' + added + ' added' : '') +
-      (ints.length ? ' · ' + icalled.length + ' of ' + ints.length + ' interactions' +
+    // Events only where the pipeline has them (an interactions-only one has none).
+    el.textContent = (reviewUrl ? reviewed.length + ' of ' + evs.length + ' events reviewed' +
+      (rejected ? ' · ' + rejected + ' rejected' : '') + (added ? ' · ' + added + ' added' : '') : '') +
+      (ints.length ? (reviewUrl ? ' · ' : '') + icalled.length + ' of ' + ints.length + ' interactions' +
         (ifixed ? ' (' + ifixed + ' with an end fixed)' : '') : '') +
-      ((d.added_interactions || []).length ? ' · ' + d.added_interactions.length + ' interaction' +
+      ((d.added_interactions || []).length ? (reviewUrl || ints.length ? ' · ' : '') + d.added_interactions.length + ' interaction' +
         (d.added_interactions.length === 1 ? '' : 's') + ' added' : '');
   }
   function vote(e, verdict, reason) {
@@ -851,6 +853,7 @@
   }
   var adder = (addUrl && window.AddMissed) ? AddMissed({
     stage: stage, video: video, ov: ov, rotated: rotated,
+    kinds: (root.getAttribute('data-add-kinds') || 'events').split(','),
     context: function () { return {url: addUrl, csrf: csrfToken()}; },
     onSaved: function (d, saved) {
       status.textContent = saved && saved.kind === 'interaction'

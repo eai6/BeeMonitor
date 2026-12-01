@@ -44,6 +44,12 @@
     // {frame, action, reference, track, end, note}; an interaction adds
     // relation (in_reference | near) and partner (the other insect's track).
     var st = null;
+    // What this clip's pipeline can take: events (exit, enter, stay) and/or
+    // interactions, from its steps.
+    var kinds = o.kinds || ['events'];
+    var choices = ACTIONS.filter(function (a) {
+      return a === 'interaction' ? kinds.indexOf('interactions') >= 0 : kinds.indexOf('events') >= 0;
+    });
 
     function fmt(frame) {
       var sec = frame / ((ov && ov.fps()) || 25), m = Math.floor(sec / 60), s = sec - m * 60;
@@ -85,7 +91,7 @@
 
       var row = el('div', 'flex flex-wrap items-center gap-2');
       row.appendChild(el('span', 'w-14 text-gray-300', 'What'));
-      ACTIONS.forEach(function (a) {
+      choices.forEach(function (a) {
         row.appendChild(chip(a, st.action === a, function () { st.action = a; render(); }));
       });
       card.appendChild(row);
@@ -242,7 +248,8 @@
 
     function open() {
       video.pause();
-      st = {frame: ov ? ov.frame() : 0, action: 'enter', reference: '', track: null, end: null, note: '',
+      st = {frame: ov ? ov.frame() : 0, action: choices.indexOf('enter') >= 0 ? 'enter' : choices[0],
+            reference: '', track: null, end: null, note: '',
             relation: 'in_reference', partner: ''};
       if (ov) ov.set({regions: true});
       render();

@@ -98,6 +98,11 @@ overlaps it most (≥ 50 % overlap), when exactly one does (extends `retrack/vot
   relation and partner overlapping it asks first (409 duplicate, `force`). Shown dashed under
   Interactions near now with Remove; Interactions CSV rows with review = added; metrics card
   gains Recall = real / (real + added). Not on the review page's own add form (events only).
+- **Interactions-only pipelines** (2026-12-01, user couldn't vote): the clip page gated every
+  review control on an Events step, and the review page took only runs with one. Now
+  `can_review_interactions` (clip page) and runs with events OR interactions (period.py);
+  Add missed offers only what the pipeline has (`data-add-kinds`); Mark clip reviewed stays
+  events-only; the review page opens on Interactions when a day has no events.
 - Tests: `apps/pipelines/tests/test_interaction_review.py`; a jsdom drive of the player.
 
 ## Open questions (were)

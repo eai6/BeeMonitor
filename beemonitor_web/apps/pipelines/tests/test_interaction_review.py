@@ -247,3 +247,33 @@ class MissedInteractionTests(_Clip):
         self.assertEqual((m["all"]["recall"], m["all"]["added"]), (50.0, 1))
         self.assertEqual((m["in_reference"]["recall"], m["near"]["recall"], m["near"]["added"]),
                          (100.0, 0.0, 1))
+
+
+class InteractionsOnlyPipelineTests(_Clip):
+    """A pipeline with an Interactions step and no Events step (this clip's)
+    still gets its interactions reviewed: on the clip page and the review page."""
+
+    def test_the_clip_page_offers_interaction_review(self):
+        self.client.force_login(self.owner)
+        r = self.client.get(reverse("analysis:results", args=[self.job.pk]))
+        self.assertFalse(r.context["can_review"])
+        self.assertTrue(r.context["can_review_interactions"])
+        html = r.content.decode()
+        self.assertIn("data-ireview-url=", html)
+        self.assertIn('data-add-kinds="interactions"', html)
+        self.assertNotIn("data-review-url=", html)
+        self.assertNotIn("<button type=\"button\" data-rv-done", html)
+
+    def test_not_for_someone_who_cannot_review(self):
+        BatchMember.objects.create(batch_id=self.batch, user=self.maria,
+                                   role=BatchMember.Role.VIEWER, created_by=self.owner)
+        self.client.force_login(self.maria)
+        r = self.client.get(reverse("analysis:results", args=[self.job.pk]))
+        if r.status_code == 200:
+            self.assertFalse(r.context["can_review_interactions"])
+            self.assertNotIn("data-ireview-url=", r.content.decode())
+
+    def test_the_review_page_takes_its_clips(self):
+        from apps.pipelines import period
+
+        self.assertIn(self.video.pk, period.batch_runs(self.batch))
