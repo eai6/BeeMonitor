@@ -17,7 +17,8 @@ import logging
 logger = logging.getLogger(__name__)
 
 # Bump when the payload's shape changes: the stored copy is keyed on it.
-VERSION = 3  # 3: boxes only — events and references load live (memory/60)
+VERSION = 4  # 3: boxes only — events and references load live (memory/60)
+# 4: rebuilt once — a clip re-tracked twice kept its first re-track's boxes
 
 
 def _f(value):

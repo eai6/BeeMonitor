@@ -435,6 +435,28 @@ class RetrackRunTests(PrimitiveBlockTestCase):
         job.refresh_from_db()
         self.assertEqual(job.result.tracking_csv_path, self.gpu_tracking)
 
+    def test_a_second_re_track_gets_its_own_boxes(self):
+        # The player's boxes are stored beside the tracking CSV, keyed on its
+        # path: a second re-track into the same file kept the first one's
+        # boxes, so the screen said track 21 where the review said 25.
+        from apps.analysis import overlay
+
+        batch = uuid.uuid4()
+        run, _job = self._run(batch)
+        paths, versions = [], []
+        for max_age in (0.5, 1.0):
+            self.pipeline.steps = self._steps(max_age=max_age)
+            self.pipeline.save()
+            regroup.apply_pipeline(batch, self.user)
+            recount.sweep()
+            run.refresh_from_db()
+            paths.append(run.context["m"]["result"]["tracking_csv_path"])
+            versions.append(rt.tracks_version(run))
+
+        self.assertNotEqual(paths[0], paths[1])
+        self.assertNotEqual(overlay.stored_path(paths[0]), overlay.stored_path(paths[1]))
+        self.assertNotEqual(versions[0], versions[1])
+
     def test_a_clip_with_no_saved_detections_says_so(self):
         batch = uuid.uuid4()
         run, _job = self._run(batch)

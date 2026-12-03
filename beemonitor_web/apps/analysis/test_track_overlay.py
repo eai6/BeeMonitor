@@ -63,7 +63,7 @@ class PayloadTests(SimpleTestCase):
 
     def test_stored_beside_the_tracking_csv(self):
         self.assertEqual(overlay.stored_path("1/pl_x/tracking_results.csv"),
-                         "1/pl_x/overlay_v3.json.gz")
+                         "1/pl_x/overlay_v4.json.gz")
 
 
 class EndpointTests(TestCase):
@@ -97,7 +97,7 @@ class EndpointTests(TestCase):
         payload = json.loads(gzip.decompress(r.content))
         self.assertEqual(len(payload["rows"]), 4 * 7)
         stored = s3.upload_stream.call_args
-        self.assertEqual(stored.args[1], "1/pl_x/overlay_v3.json.gz")
+        self.assertEqual(stored.args[1], "1/pl_x/overlay_v4.json.gz")
 
     def test_events_are_served_live_and_never_stored(self):
         s3 = self._s3()

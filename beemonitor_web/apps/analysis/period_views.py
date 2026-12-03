@@ -172,6 +172,7 @@ def _metrics(batch_id, user):
 class PeriodReviewView(LoginRequiredMixin, View):
     def get(self, request):
         from apps.pipelines import review as event_review
+        from apps.pipelines.retrack.run import tracks_version
 
         data = _gather(request)
         clips_json, pairs, hops = [], [], {}
@@ -190,7 +191,8 @@ class PeriodReviewView(LoginRequiredMixin, View):
                 "start": c["start"].isoformat(timespec="seconds"),
                 "can_review": c["can_review"], "reviewed": bool(c.get("reviewed")),
                 "reviewed_url": reverse("analysis:clip_reviewed", args=[job.pk]) + run_q,
-                "overlay_url": reverse("analysis:track_overlay", args=[job.pk]) + run_q,
+                "overlay_url": (reverse("analysis:track_overlay", args=[job.pk]) + run_q
+                                + "&v=" + tracks_version(c["run"])),
                 "stream_url": reverse("analysis:period_stream", args=[job.pk]),
                 # The run is named so votes land on the run shown here.
                 "review_url": reverse("analysis:event_review", args=[job.pk]) + run_q,

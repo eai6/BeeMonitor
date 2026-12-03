@@ -252,7 +252,7 @@ class SharedClipPageTests(_SharedBatch):
         self.assertEqual(r["X-Robots-Tag"], "noindex, nofollow")
         html = r.content.decode()
         self.assertIn("Video with tracks", html)
-        self.assertIn(f'data-overlay="/s/{self.share.token}/tracks/{self.job.pk}.json"', html)
+        self.assertIn(f'data-overlay="/s/{self.share.token}/tracks/{self.job.pk}.json?v=', html)
         self.assertIn(f"/s/{self.share.token}/clip/{self.video.pk}/video", html)
         self.assertIn(f"/s/{self.share.token}/clips/{self.job.pk}/interactions.csv", html)
         self.assertIn(f'href="/s/{self.share.token}/"', html)     # back to the batch

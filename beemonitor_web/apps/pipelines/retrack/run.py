@@ -486,7 +486,11 @@ def retrack_run(run) -> dict:
     old_rows = _rows(base.get("tracking_csv_path")) or []
     mapping = crop_mapping(old_rows, new_rows)
     stats = dict(base.get("summary_stats") or {})
-    folder = f"retrack/{run.pk}"
+    # A folder of its own each time: the player's boxes are stored beside the
+    # tracking CSV and keyed on its path, so a second re-track into the same
+    # folder left the boxes on the old track numbers while the events took
+    # the new ones (track 21 on screen, track 25 in the review).
+    folder = f"retrack/{run.pk}/{timezone.now():%Y%m%dT%H%M%S%f}"
     votes = remap_votes(_rows(stats.get("track_votes_csv")) or [], mapping)
     by_track_votes = vote_tracks(votes) if votes else {}
     new_rows = _with_species(new_rows, by_track_votes)
@@ -535,6 +539,16 @@ def retrack_run(run) -> dict:
     run.context = context
     type(run).write_context(run.pk, context)
     return {"tracks": tracks, "exact": exact}
+
+
+def tracks_version(run) -> str:
+    """When the run's tracks were last made: the re-track's time, or "gpu".
+    Put on the boxes' URL so a browser's copy follows a re-track."""
+    for sid in tracking_outputs(run):
+        at = ((run.context[sid].get("result") or {}).get("retracked") or {}).get("at")
+        if at:
+            return "".join(ch for ch in at if ch.isalnum())
+    return "gpu"
 
 
 def effective_result(job, run=None):

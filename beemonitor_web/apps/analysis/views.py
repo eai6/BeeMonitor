@@ -1766,9 +1766,13 @@ def results_context(request, job, run_param, ctx, share=None):
 
     # Downloads go through JobPrimitiveCsvView (memory/60): the same
     # exporters as the tables on this page, never the worker's raw file.
+    # The browser keeps the boxes an hour: name the tracks they were built
+    # from, so a re-track's new boxes aren't hidden behind the old ones.
+    import hashlib as _hashlib
+    tracks_v = _hashlib.sha1(tracking_path.encode()).hexdigest()[:10]
     if public:
         # Under the link: the media go through its own short-lived redirects.
-        ctx["overlay_url"] = (reverse("public_overlay", args=[share.token, job.pk])
+        ctx["overlay_url"] = (reverse("public_overlay", args=[share.token, job.pk]) + f"?v={tracks_v}"
                               if tracking_path else "")
         if share.show_videos and job.video.storage_key:
             ctx["original_video_url"] = reverse("public_video", args=[share.token, job.video.pk])
@@ -1776,7 +1780,8 @@ def results_context(request, job, run_param, ctx, share=None):
     else:
         if tracking_path:
             ctx["tracking_csv_url"] = _generate_presigned_url(tracking_path)
-        ctx["overlay_url"] = (reverse("analysis:track_overlay", args=[job.pk]) + ctx["run_q"]
+        ctx["overlay_url"] = (reverse("analysis:track_overlay", args=[job.pk])
+                              + (ctx["run_q"] + "&" if ctx["run_q"] else "?") + f"v={tracks_v}"
                               if tracking_path else "")
         if annotated_path:
             ctx["annotated_video_url"] = _generate_presigned_url(annotated_path)
