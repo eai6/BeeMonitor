@@ -1,0 +1,63 @@
+{% load batch_extras %}{% comment %}
+  A batch's Outcome card: the batch page's and its share page's (memory/89).
+  Takes outcome, references and tube_summary; ``public`` leaves out GPU time
+  (the share view gives it a tube_summary without sites unless locations are
+  shared).
+{% endcomment %}
+<div class="bg-white shadow rounded-lg p-4">
+  <div class="text-[11px] font-semibold text-gray-500 uppercase tracking-wide mb-3">Outcome</div>
+  <div class="flex items-baseline gap-2 mb-3">
+    {% if outcome.failed %}<span class="text-3xl font-bold text-red-700 leading-none">{{ outcome.failed }}</span>
+    <span class="text-sm text-gray-500">failed</span>{% endif %}
+    <span class="text-xl font-bold text-green-700 leading-none {% if outcome.failed %}ml-2{% endif %}">{{ outcome.completed }}</span>
+    <span class="text-sm text-gray-500">completed</span>
+    {% if outcome.cancelled %}<span class="text-xl font-bold text-gray-600 leading-none ml-2">{{ outcome.cancelled }}</span>
+    <span class="text-sm text-gray-500">cancelled</span>{% endif %}
+  </div>
+  <div class="flex h-2 rounded-full overflow-hidden mb-3.5 bg-gray-100">
+    <div class="bg-green-600" style="width: {{ outcome.pct_ok }}%"></div>
+    <div class="bg-red-600" style="width: {{ outcome.pct_failed }}%"></div>
+    <div class="bg-gray-400" style="width: {{ outcome.pct_cancelled }}%"></div>
+  </div>
+  {% comment %}
+  GPU time, not money. Seconds are a fact about the work; a dollar figure is a
+  claim about a price list that drifts. Time spent on failures is the number
+  worth seeing — it is the work that produced nothing.
+  {% endcomment %}
+  {% comment %}
+    Whether a reference reached the analyzer decided every count on this page
+    and used to be visible nowhere — a batch could report zero visits on
+    footage full of them and look no different from a quiet day.
+  {% endcomment %}
+  <div class="flex justify-between text-xs py-0.5">
+    <span class="text-gray-500">References</span>
+    {% if references.source == "graph" %}
+    <span class="text-gray-900" title="From the pipeline's own reference node — the clip's, site's or unit's saved layout, or a detected reference.">{{ references.count }} defined{% if references.label %} · {{ references.label }}{% endif %}</span>
+    {% elif references.source == "detected" %}
+    <span class="text-gray-900" title="None defined in the pipeline, so the analyzer used what the detector found.">{{ references.count }} detected</span>
+    {% elif references.unplaceable %}
+    <span class="text-amber-700" title="The detector found these, but they are in pixels and this clip's frame size was never measured, so they cannot be placed against the tracks. Open a clip once, or run backfill_video_props, and they will be used.">{{ references.unplaceable }} unusable</span>
+    {% else %}
+    <span class="text-amber-700" title="No visits or reference interactions can be attributed. Draw an ROI, use the device nest layout, or wire a Detect node for the reference class into the analyzer.">none</span>
+    {% endif %}
+  </div>
+  {% if tube_summary %}
+  {% comment %}
+    References a model found (memory/83): how many clips were numbered, took
+    a nearby clip's grid, or couldn't be placed. No day by day check.
+  {% endcomment %}
+  <div class="flex justify-between gap-3 text-xs py-0.5">
+    <span class="text-gray-500 shrink-0" title="{{ tube_summary.label }}">Numbered by model</span>
+    <span class="text-gray-900 text-right"><button type="button" data-filter-set="tubes=placed" class="hover:underline">{{ tube_summary.placed }} placed</button>{% if tube_summary.borrowed %} · <button type="button" data-filter-set="tubes=borrowed" class="hover:underline" title="Their own grid couldn't be told, so they use the nearest clip's at their site.{% for s, n in tube_summary.sites.borrowed %} {{ s }} {{ n }}{% if not forloop.last %} ·{% endif %}{% endfor %}">{{ tube_summary.borrowed }} from a nearby clip</button>{% endif %}{% if tube_summary.unplaced %} · <button type="button" data-filter-set="tubes=unplaced" class="text-amber-700 hover:underline" title="No grid of their own or from a nearby clip: counted with no references rather than wrong ones.">{{ tube_summary.unplaced }} not placed</button>{% endif %}{% if tube_summary.waiting %} · {{ tube_summary.waiting }} waiting{% endif %}{% if tube_summary.errors %} · <span class="text-red-700">{{ tube_summary.errors }} failed</span>{% endif %}{% if tube_summary.old %} · <span class="text-amber-700" title="Numbered before references were arranged by rows and columns: Update this batch renumbers them.">{{ tube_summary.old }} numbered the old way</span>{% endif %}</span>
+  </div>
+  {% if tube_summary.unplaced and tube_summary.sites.unplaced %}
+  <div class="flex justify-between gap-3 text-xs pb-0.5"><span class="text-gray-500">Not placed by site</span><span class="text-gray-900 text-right">{% for s, n in tube_summary.sites.unplaced %}{{ s }} {{ n }}{% if not forloop.last %} · {% endif %}{% endfor %}</span></div>
+  {% endif %}
+  {% endif %}
+  {% if not public %}
+  <div class="flex justify-between text-xs py-0.5"><span class="text-gray-500">GPU time</span><span class="text-gray-900">{{ outcome.gpu_seconds|duration_min }}</span></div>
+  {% if outcome.gpu_seconds_failed %}
+  <div class="flex justify-between text-xs py-0.5"><span class="text-gray-500">Spent on failures</span><span class="text-red-700">{{ outcome.gpu_seconds_failed|duration_min }}</span></div>
+  {% endif %}
+  {% endif %}
+</div>

@@ -2,11 +2,16 @@
   A batch's clips, one row each: the page's list, and a page of a big batch's
   list fetched by static/js/clip_filter.js (memory/77). Takes rows, photos,
   can_share, pipeline and batch_path.
+
+  The share page (memory/89) passes ``token`` and ``share``: every link stays
+  under the share link, a clip opens its read-only clip page, and there is no
+  GPU time, error text or select box.
 {% endcomment %}{% for r in rows %}
-  {% if r.job %}{% url 'analysis:results' r.job.pk as clip_url %}{% else %}{% url 'pipelines:run_detail' pk=pipeline.pk run_id=r.run.pk as clip_url %}{% endif %}
-  <div class="clip-row {% if not photos %}cursor-pointer {% endif %}grid {% if photos %}grid-cols-[60px_132px_minmax(0,1fr)_80px_80px_88px]{% else %}grid-cols-[60px_132px_minmax(0,1fr)_80px_80px_96px_112px_80px_88px]{% endif %} items-center px-4 py-2 border-b border-gray-100 hover:bg-gray-50"
+  {% if token %}{% if r.job and not photos %}{% url 'public_clip' token r.job.pk as clip_url %}{% else %}{% firstof "" as clip_url %}{% endif %}{% elif r.job %}{% url 'analysis:results' r.job.pk as clip_url %}{% else %}{% url 'pipelines:run_detail' pk=pipeline.pk run_id=r.run.pk as clip_url %}{% endif %}
+  <div class="clip-row {% if not photos and not token or token and clip_url %}cursor-pointer {% endif %}grid {% if token %}{% if photos %}grid-cols-[60px_132px_minmax(0,1fr)_80px_80px]{% else %}grid-cols-[60px_132px_minmax(0,1fr)_80px_80px_96px_112px_80px]{% endif %}{% elif photos %}grid-cols-[60px_132px_minmax(0,1fr)_80px_80px_88px]{% else %}grid-cols-[60px_132px_minmax(0,1fr)_80px_80px_96px_112px_80px_88px]{% endif %} items-center px-4 py-2 border-b border-gray-100 hover:bg-gray-50"
        {% for k, v in r.attrs.items %}data-f-{{ k }}="{{ v }}" {% endfor %}
-       {% if not photos %}data-href="{{ clip_url }}{% if r.job %}?run={{ r.run.pk }}{% endif %}"
+       {% if token %}{% if clip_url %}data-href="{{ clip_url }}"{% endif %}
+       {% elif not photos %}data-href="{{ clip_url }}{% if r.job %}?run={{ r.run.pk }}{% endif %}"
        {% elif r.video %}data-title="{{ r.when|date:"j M, H:i"|default:"clip" }}{% if r.video.device %} · {{ r.video.device.name }}{% endif %}"
        data-original="{% url 'videos:stream' r.video.pk %}"
        {% if r.photo %}data-photo="{% url 'pipelines:run_photo' pk=pipeline.pk run_id=r.run.pk %}"{% endif %}
@@ -19,6 +24,14 @@
       A photo opens in the viewer above the list.
     {% endcomment %}
     <div class="flex items-center gap-1">
+      {% if token %}
+      {% if r.video and share.show_videos %}
+      {% if clip_url %}<a href="{{ clip_url }}" class="block" title="Open this clip">{% endif %}
+        <img src="{% url 'public_thumbnail' token r.video.pk %}" alt="" loading="lazy"
+             class="w-12 rounded object-cover" style="aspect-ratio:16/9" onerror="this.remove()">
+      {% if clip_url %}</a>{% endif %}
+      {% endif %}
+      {% else %}
       {% if can_share and not photos and r.status == "completed" or can_share and not photos and r.status == "failed" %}
       <label class="hidden shrink-0 p-1 -m-1" data-pick-label><span class="sr-only">Select this clip</span><input type="checkbox" value="{{ r.run.pk }}" data-pick {% if r.status == "completed" %}data-pick-done{% endif %} class="w-4 h-4"></label>
       {% endif %}
@@ -28,13 +41,18 @@
              class="w-12 rounded object-cover" style="aspect-ratio:16/9" onerror="this.remove()">
       {% if photos %}</button>{% else %}</a>{% endif %}
       {% endif %}
+      {% endif %}
     </div>
     {% comment %}
       The device under the time: a batch can span units, and "which unit was
       this" is the first thing you need before trusting a row.
     {% endcomment %}
     <div class="text-[13px] font-medium text-gray-900 min-w-0">
-      {% if r.video %}
+      {% if r.video and token %}
+      {% if clip_url %}<a href="{{ clip_url }}" class="hover:underline block truncate w-full" title="Open this clip">{{ r.when|date:"H:i"|default:"—" }}</a>
+      {% else %}<span class="block truncate">{{ r.when|date:"H:i"|default:"—" }}</span>{% endif %}
+      {% if r.video.device %}<span class="block text-[10px] text-gray-500 truncate">{{ r.video.device.name }}</span>{% endif %}
+      {% elif r.video %}
       {% if photos %}<button type="button" class="cv-open hover:underline text-left block truncate w-full" title="View this photo">{{ r.when|date:"H:i"|default:"—" }}</button>
       {% else %}<a href="{{ clip_url }}{% if r.job %}?run={{ r.run.pk }}{% endif %}" class="hover:underline block truncate w-full" title="Open this clip">{{ r.when|date:"H:i"|default:"—" }}</a>{% endif %}
       <span class="block text-[10px] text-gray-500 truncate" title="{% if r.video.device %}{{ r.video.device.name }} · {% endif %}{{ r.video.title }}">{% if r.video.device %}{{ r.video.device.name }} · {% endif %}{{ r.video.title }}</span>
@@ -43,15 +61,17 @@
     <div class="flex items-center gap-2 min-w-0">
       {% if r.status == "completed" %}
         <span class="text-[10px] px-1.5 py-0.5 rounded-full bg-green-100 text-green-700 shrink-0">completed</span>
+      {% elif token and r.status == "failed" %}
+        <span class="text-[10px] px-1.5 py-0.5 rounded-full bg-gray-100 text-gray-700 shrink-0">didn't finish</span>
       {% elif r.cancelled %}
         <span class="text-[10px] px-1.5 py-0.5 rounded-full bg-gray-100 text-gray-700 shrink-0">cancelled</span>
       {% elif r.status == "failed" %}
         <span class="text-[10px] px-1.5 py-0.5 rounded-full bg-red-100 text-red-700 shrink-0">failed</span>
-        <span class="text-xs text-gray-500 truncate" title="{{ r.error }}">{{ r.error|failure_title }}</span>
+        {% if not token %}<span class="text-xs text-gray-500 truncate" title="{{ r.error }}">{{ r.error|failure_title }}</span>{% endif %}
       {% else %}
         <span class="text-[10px] px-1.5 py-0.5 rounded-full bg-blue-100 text-blue-700 shrink-0">running</span>
       {% endif %}
-      {% if r.job and photos %}
+      {% if r.job and photos and not token %}
       <a href="{% url 'analysis:results' r.job.pk %}?run={{ r.run.pk }}"
          class="text-[11px] text-amber-700 hover:underline shrink-0 ml-auto"
          title="The photo, its boxes and each insect's species">full results →</a>
@@ -79,6 +99,6 @@
          {% if r.review %}title="{{ r.review.accepted }} accepted, {{ r.review.rejected }} rejected{% if r.review.added %}, {{ r.review.added }} added as missed{% endif %} — of {{ r.review.events }} events"{% endif %}>{% if r.review is None %}—{% elif not r.review.reviewed and not r.review.added %}{% if r.review.clip_reviewed %}<span class="text-green-700" title="Marked reviewed{% if not r.review.events %}: no events to count{% endif %}">✓ reviewed</span>{% elif r.review.marked and r.review.open %}<span class="text-amber-800" title="Marked reviewed, but its events have no call yet: not counted as reviewed">{{ r.review.open }} to call</span>{% elif r.review.other_votes %}<span title="Its reviewed events are actions the metrics leave out">{{ r.review.other_votes }} reviewed, left out</span>{% else %}not reviewed{% endif %}{% else %}{% if r.review.clip_reviewed %}<span class="text-green-700" title="Reviewed: marked, every event called">✓</span> {% elif r.review.marked and r.review.open %}<span class="text-amber-800" title="Marked reviewed, but {{ r.review.open }} event{{ r.review.open|pluralize }} still {{ r.review.open|pluralize:'has,have' }} no call: not counted as reviewed">{{ r.review.open }} to call</span> · {% endif %}{{ r.review.reviewed }} / {{ r.review.events }}{% if r.review.rejected %} · <span class="text-red-700">{{ r.review.rejected }} rej.</span>{% endif %}{% if r.review.added %} · <span class="text-amber-800">+{{ r.review.added }}</span>{% endif %}{% endif %}</div>
     <div class="text-right text-xs text-gray-500">{% if r.video.duration_seconds %}{{ r.video.duration_seconds|duration_min }}{% else %}—{% endif %}</div>
     {% endif %}
-    <div class="text-right text-xs text-gray-500">{% if r.gpu_seconds %}{{ r.gpu_seconds|duration_min }}{% else %}—{% endif %}</div>
+    {% if not token %}<div class="text-right text-xs text-gray-500">{% if r.gpu_seconds %}{{ r.gpu_seconds|duration_min }}{% else %}—{% endif %}</div>{% endif %}
   </div>
 {% endfor %}

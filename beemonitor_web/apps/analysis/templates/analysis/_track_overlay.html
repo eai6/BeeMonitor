@@ -11,8 +11,8 @@
          {% if can_review or can_review_interactions %}data-add-url="{% url 'analysis:add_missed_event' job.pk %}{{ run_q }}"
          data-add-kinds="{% if can_review %}events{% endif %}{% if can_review and can_review_interactions %},{% endif %}{% if can_review_interactions %}interactions{% endif %}"{% endif %}
          {% if can_review_interactions %}data-ireview-url="{% url 'analysis:interaction_review' job.pk %}{{ run_q }}"{% endif %}
-         data-crops-url="{% url 'analysis:track_crops' job.pk 0 %}{{ run_q }}"
-         data-group-url="{% url 'analysis:track_group' job.pk %}{{ run_q }}">
+         {% if not public %}data-crops-url="{% url 'analysis:track_crops' job.pk 0 %}{{ run_q }}"
+         data-group-url="{% url 'analysis:track_group' job.pk %}{{ run_q }}"{% endif %}>
   <div class="px-6 py-3 border-b border-gray-200 flex flex-wrap gap-3 justify-between items-center">
     <h2 class="text-lg font-medium text-gray-900">Video with tracks</h2>
     {% if can_review or can_review_interactions %}
@@ -27,13 +27,14 @@
     </div>
     {% endif %}
     <div class="flex items-center gap-3 text-sm">
-      {% if job.video and job.video.user_id == request.user.id or job.video and request.user.is_superuser %}
+      {% if public %}
+      {% elif job.video and job.video.user_id == request.user.id or job.video and request.user.is_superuser %}
         {# Fix where the tubes sit, on this frame, then recount (memory/63). #}
         <a href="{% url 'videos:layout' job.video.pk %}?back={{ request.path|urlencode }}"
            onclick="var v = document.querySelector('#track-overlay video'); if (v) this.href = this.href.split('&t=')[0] + '&t=' + Math.floor(v.currentTime || 0);"
            class="text-amber-700 hover:underline" title="Move the reference objects onto the real holes on this frame, then recount the events">Fix tube positions</a>
       {% endif %}
-      {% if result.annotated_video_path %}
+      {% if result.annotated_video_path and not public %}
         <a href="{% url 'analysis:video_proxy' job.pk %}" download="job_{{ job.pk }}_annotated.mp4"
            class="text-amber-700 hover:underline">Download rendered video</a>
       {% endif %}
@@ -1074,6 +1075,8 @@
     var crops = $('[data-ov-crops]');
     crops.setAttribute('data-label', 'Track ' + id + (t.species ? ' · ' + t.species : ''));
     crops.innerHTML = '<span class="col-span-5 text-sm text-gray-500">Loading crops…</span>';
+    // A share link's clip page has no crops (memory/89).
+    if (!root.getAttribute('data-crops-url')) { crops.innerHTML = ''; return; }
     var url = root.getAttribute('data-crops-url').replace(/\/0\/crops\.json(?=\?|$)/, '/' + id + '/crops.json');
     fetch(url, {credentials: 'same-origin'})
       .then(function (r) { return r.ok ? r.json() : {crops: []}; })

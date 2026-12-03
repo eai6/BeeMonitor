@@ -1691,53 +1691,78 @@ class JobResultsView(LoginRequiredMixin, TemplateView):
         job = get_object_or_404(
             Job.objects.for_viewer(self.request.user).filter(
                 clip_access(self.request.user, photos=True)), pk=self.kwargs["pk"])
-        ctx["job"] = job
-        # Opened from a batch: its run, not the clip's newest (a re-run
-        # re-uses the GPU job), for the tables, overlay, CSVs and votes.
-        from apps.pipelines.executors import pin_run
-        pinned = pin_run(job, self.request.GET.get("run"))
-        ctx["run_q"] = f"?run={pinned.pk}" if pinned else ""
-        # Whether the clip is reviewed: marked done, one shared call
-        # (memory/74), with every event called.
-        from apps.pipelines.review import reviewed_runs, run_for_review
-        _rv = run_for_review(job, self.request.GET.get("run"))
-        ctx["clip_reviewed"] = bool(_rv and _rv.pk in reviewed_runs([_rv]))
-        # Previous / next clip of the batch, for reviewing clip after clip.
-        from apps.pipelines import batches as pipeline_batches
-        ctx["batch_nav"] = pipeline_batches.neighbours(pinned)
-        from apps.videos.timecode import part_label
-        ctx["part"] = part_label(job.config, job.video)
+        return results_context(self.request, job, self.request.GET.get("run"), ctx)
 
-        try:
-            job.result
-        except JobResult.DoesNotExist:
-            ctx["result"] = None
-            return ctx
-        # The run's re-tracked tables when it has them (memory/69).
-        from apps.pipelines.retrack.run import effective_result
-        result = effective_result(job)
-        ctx["result"] = result
 
-        # A photo job (memory/45) has no clip, tracks or tables: it is the
-        # photo, its boxes and each insect's species, as on its run page.
-        if job.video.kind == Video.Kind.PHOTO:
-            from apps.pipelines.views import photo_view_of
+def results_context(request, job, run_param, ctx, share=None):
+    """The clip page's context: ``JobResultsView``'s, and a batch share link's
+    read-only copy of it (``share``, memory/89), which leaves out review,
+    rendering, GPU time and crops, and keeps every link under the link."""
+    public = share is not None
+    ctx["job"] = job
+    ctx["base_template"] = "public/base.html" if public else "base.html"
+    ctx["public"] = public
+    # Opened from a batch: its run, not the clip's newest (a re-run
+    # re-uses the GPU job), for the tables, overlay, CSVs and votes.
+    from apps.pipelines.executors import pin_run
+    pinned = pin_run(job, run_param)
+    ctx["run_q"] = f"?run={pinned.pk}" if pinned else ""
+    # Whether the clip is reviewed: marked done, one shared call
+    # (memory/74), with every event called.
+    from apps.pipelines.review import reviewed_runs, run_for_review
+    _rv = run_for_review(job, run_param)
+    ctx["clip_reviewed"] = bool(_rv and _rv.pk in reviewed_runs([_rv]))
+    # Previous / next clip of the batch, for reviewing clip after clip.
+    from apps.pipelines import batches as pipeline_batches
+    ctx["batch_nav"] = pipeline_batches.neighbours(pinned, share)
+    # The per-clip CSVs: the signed-in route, or the share link's.
+    def _csv(kind, with_run):
+        if public:
+            return reverse("public_clip_csv", args=[share.token, job.pk, kind])
+        return reverse("analysis:results_csv", args=[job.pk, kind]) + (ctx["run_q"] if with_run else "")
+    ctx["csv_urls"] = {k: _csv(k, k in ("events", "interactions", "trips"))
+                       for k in ("events", "interactions", "trips", "tracks", "tracking", "detections")}
+    from apps.videos.timecode import part_label
+    ctx["part"] = part_label(job.config, job.video)
 
-            photo = (result.summary_stats or {}).get("photo")
-            if photo:
-                ctx["photo_view"] = photo_view_of(photo)
-            return ctx
+    try:
+        job.result
+    except JobResult.DoesNotExist:
+        ctx["result"] = None
+        return ctx
+    # The run's re-tracked tables when it has them (memory/69).
+    from apps.pipelines.retrack.run import effective_result
+    result = effective_result(job)
+    ctx["result"] = result
 
-        # Build paths — use DB values or construct from modal_job_id as fallback
-        user_id = str(job.user.pk)
-        modal_id = job.modal_job_id or ""
-        prefix = f"{user_id}/{modal_id}"
+    # A photo job (memory/45) has no clip, tracks or tables: it is the
+    # photo, its boxes and each insect's species, as on its run page.
+    if job.video.kind == Video.Kind.PHOTO:
+        from apps.pipelines.views import photo_view_of
 
-        tracking_path = result.tracking_csv_path or (f"{prefix}/tracking_results.csv" if modal_id else "")
-        annotated_path = result.annotated_video_path or (f"{prefix}/annotated_video.mp4" if modal_id else "")
+        photo = (result.summary_stats or {}).get("photo")
+        if photo:
+            ctx["photo_view"] = photo_view_of(photo)
+        return ctx
 
-        # Downloads go through JobPrimitiveCsvView (memory/60): the same
-        # exporters as the tables on this page, never the worker's raw file.
+    # Build paths — use DB values or construct from modal_job_id as fallback
+    user_id = str(job.user.pk)
+    modal_id = job.modal_job_id or ""
+    prefix = f"{user_id}/{modal_id}"
+
+    tracking_path = result.tracking_csv_path or (f"{prefix}/tracking_results.csv" if modal_id else "")
+    annotated_path = result.annotated_video_path or (f"{prefix}/annotated_video.mp4" if modal_id else "")
+
+    # Downloads go through JobPrimitiveCsvView (memory/60): the same
+    # exporters as the tables on this page, never the worker's raw file.
+    if public:
+        # Under the link: the media go through its own short-lived redirects.
+        ctx["overlay_url"] = (reverse("public_overlay", args=[share.token, job.pk])
+                              if tracking_path else "")
+        if share.show_videos and job.video.storage_key:
+            ctx["original_video_url"] = reverse("public_video", args=[share.token, job.video.pk])
+        ctx["tracking_csv_url"] = ctx["csv_urls"]["tracking"] if tracking_path else ""
+    else:
         if tracking_path:
             ctx["tracking_csv_url"] = _generate_presigned_url(tracking_path)
         ctx["overlay_url"] = (reverse("analysis:track_overlay", args=[job.pk]) + ctx["run_q"]
@@ -1751,173 +1776,179 @@ class JobResultsView(LoginRequiredMixin, TemplateView):
                 job.video.storage_key, container="raw-videos"
             )
 
-        # Raw detector output, before the tracker associated boxes into tracks.
-        # Offered only when the result recorded a path: unlike tracking, a run
-        # can legitimately produce no detections file, and presigning never
-        # checks existence — a constructed fallback would hand back a button
-        # that 404s, which reads as a broken download rather than a step that
-        # was never run.
-        if result.detections_csv_path:
-            ctx["detections_csv_url"] = _generate_presigned_url(
-                result.detections_csv_path)
+    # Raw detector output, before the tracker associated boxes into tracks.
+    # Offered only when the result recorded a path: unlike tracking, a run
+    # can legitimately produce no detections file, and presigning never
+    # checks existence — a constructed fallback would hand back a button
+    # that 404s, which reads as a broken download rather than a step that
+    # was never run.
+    if result.detections_csv_path:
+        ctx["detections_csv_url"] = (ctx["csv_urls"]["detections"] if public else
+                                     _generate_presigned_url(result.detections_csv_path))
 
-        # Tracking is the worker's own file because for tracking the worker's
-        # file IS the answer.
-        ctx["tracking_data"] = _load_csv_from_storage(tracking_path)
+    # Tracking is the worker's own file because for tracking the worker's
+    # file IS the answer.
+    ctx["tracking_data"] = _load_csv_from_storage(tracking_path)
 
-        # Events and interactions are computed, not read. Rendering the
-        # worker's interactions CSV here made this page disagree with the batch
-        # export of the same clip — and the worker matches an insect to a
-        # reference by centroid distance under a flat 50 px, so a bee inside a
-        # large flower is in neither its table nor this one.
-        from apps.pipelines import executors as pipeline_executors
-        from apps.pipelines import primitives
-        from apps.pipelines import tracks as track_tables
+    # Events and interactions are computed, not read. Rendering the
+    # worker's interactions CSV here made this page disagree with the batch
+    # export of the same clip — and the worker matches an insect to a
+    # reference by centroid distance under a flat 50 px, so a bee inside a
+    # large flower is in neither its table nor this one.
+    from apps.pipelines import executors as pipeline_executors
+    from apps.pipelines import primitives
+    from apps.pipelines import tracks as track_tables
 
-        # One row per track with its species and marker; the same identity
-        # rides on the events and interactions rows. Every table here is built
-        # by the same exporters as its CSV (memory/60), so the page and the
-        # download can't disagree.
-        tracks_rows, by_track, fps, start = job_tracks(job, ctx["tracking_data"])
-        ctx["tracks_data"] = _rows_as_table(tracks_rows, track_tables.TRACK_FIELDS)
-        ctx["tracking_data"] = _rows_as_table(
-            track_tables.tracking_export(_table_dicts(ctx["tracking_data"]), by_track, fps, start),
-            track_tables.TRACKING_FIELDS)
+    # One row per track with its species and marker; the same identity
+    # rides on the events and interactions rows. Every table here is built
+    # by the same exporters as its CSV (memory/60), so the page and the
+    # download can't disagree.
+    tracks_rows, by_track, fps, start = job_tracks(job, ctx["tracking_data"])
+    ctx["tracks_data"] = _rows_as_table(tracks_rows, track_tables.TRACK_FIELDS)
+    ctx["tracking_data"] = _rows_as_table(
+        track_tables.tracking_export(_table_dicts(ctx["tracking_data"]), by_track, fps, start),
+        track_tables.TRACKING_FIELDS)
 
-        from apps.pipelines import interaction_review
-        ctx["interactions_data"] = _rows_as_table(
-            track_tables.primitive_with_identity(
-                "interactions", pipeline_executors.primitives_for_job(job, "interactions"),
-                by_track, fps, start, reviews=interaction_review.summaries_for_job(job),
-                added=interaction_review.added_for_job(job)),
-            list(primitives.INTERACTION_FIELDS) + track_tables.IDENTITY_FIELDS
-            + ["with_species", "with_marker_id"])
-        from apps.pipelines import review as event_review
-        ctx["events_data"] = _rows_as_table(
-            track_tables.primitive_with_identity(
-                "events", pipeline_executors.primitives_for_job(job, "events"),
-                by_track, fps, start, reviews=event_review.summaries_for_job(job),
-                added=event_review.added_for_job(job)),
-            list(primitives.EVENT_FIELDS) + track_tables.IDENTITY_FIELDS)
-        ctx["analysis_notes"] = pipeline_executors.analysis_notes_for_job(job)
-        # Which tables this clip's pipeline has steps for (memory/60): a table
-        # it didn't ask for is not computed here, so this page and the batch
-        # say the same thing.
-        ctx["measured"] = pipeline_executors.measured_kinds(job)
-        # Event review (memory/62): who may vote here, and how far it got.
-        from apps.pipelines import review as event_review
-        review_run = event_review.run_for_job(job)
-        may_review = bool(review_run and event_review.can_review(self.request.user, review_run))
-        ctx["can_review"] = may_review and "events" in ctx["measured"]
-        # Interactions are reviewed whether or not the pipeline has an Events
-        # step (memory/88): an interactions-only pipeline has them alone.
-        ctx["can_review_interactions"] = may_review and "interactions" in ctx["measured"]
-        ctx["review_counts"] = (event_review.event_review_counts(review_run)
-                                if review_run and "events" in ctx["measured"] else None)
-        from apps.pipelines import period
-        ctx["has_trips"] = bool(review_run and period.has_trips(review_run.pipeline))
+    from apps.pipelines import interaction_review
+    ctx["interactions_data"] = _rows_as_table(
+        track_tables.primitive_with_identity(
+            "interactions", pipeline_executors.primitives_for_job(job, "interactions"),
+            by_track, fps, start, reviews=interaction_review.summaries_for_job(job),
+            added=interaction_review.added_for_job(job)),
+        list(primitives.INTERACTION_FIELDS) + track_tables.IDENTITY_FIELDS
+        + ["with_species", "with_marker_id"])
+    from apps.pipelines import review as event_review
+    ctx["events_data"] = _rows_as_table(
+        track_tables.primitive_with_identity(
+            "events", pipeline_executors.primitives_for_job(job, "events"),
+            by_track, fps, start, reviews=event_review.summaries_for_job(job),
+            added=event_review.added_for_job(job)),
+        list(primitives.EVENT_FIELDS) + track_tables.IDENTITY_FIELDS)
+    ctx["analysis_notes"] = pipeline_executors.analysis_notes_for_job(job)
+    # Which tables this clip's pipeline has steps for (memory/60): a table
+    # it didn't ask for is not computed here, so this page and the batch
+    # say the same thing.
+    ctx["measured"] = pipeline_executors.measured_kinds(job)
+    # Event review (memory/62): who may vote here, and how far it got.
+    from apps.pipelines import review as event_review
+    review_run = event_review.run_for_job(job)
+    may_review = bool(not public and review_run
+                      and event_review.can_review(request.user, review_run))
+    ctx["can_review"] = may_review and "events" in ctx["measured"]
+    # Interactions are reviewed whether or not the pipeline has an Events
+    # step (memory/88): an interactions-only pipeline has them alone.
+    ctx["can_review_interactions"] = may_review and "interactions" in ctx["measured"]
+    ctx["review_counts"] = (event_review.event_review_counts(review_run)
+                            if review_run and "events" in ctx["measured"] else None)
+    from apps.pipelines import period
+    ctx["has_trips"] = bool(review_run and period.has_trips(review_run.pipeline))
 
-        # The page shows the head of each long table; the CSV beside it has
-        # every row. A 10-minute clip's tracking table is ~100k rows x 17
-        # columns, and writing all of it into the HTML (hidden or not) made the
-        # page take minutes to load. Counts and tiles still read the totals.
-        for key in ("tracking_data", "events_data", "interactions_data"):
-            table = ctx.get(key) or {}
-            rows = table.get("rows") or []
-            if len(rows) > RESULTS_PREVIEW_ROWS:
-                table["rows"] = rows[:RESULTS_PREVIEW_ROWS]
-                table["preview"] = RESULTS_PREVIEW_ROWS
+    # The page shows the head of each long table; the CSV beside it has
+    # every row. A 10-minute clip's tracking table is ~100k rows x 17
+    # columns, and writing all of it into the HTML (hidden or not) made the
+    # page take minutes to load. Counts and tiles still read the totals.
+    for key in ("tracking_data", "events_data", "interactions_data"):
+        table = ctx.get(key) or {}
+        rows = table.get("rows") or []
+        if len(rows) > RESULTS_PREVIEW_ROWS:
+            table["rows"] = rows[:RESULTS_PREVIEW_ROWS]
+            table["preview"] = RESULTS_PREVIEW_ROWS
 
-        # The base measurements this clip produced, not derived answers.
-        # Entries/Exits/Nests/Trips were four ways of slicing the event table,
-        # and on a pipeline that measured none of them they were four zeros —
-        # which reads as "nothing happened" rather than "nothing was asked".
-        # Trips and visits are reads over these; the reader can do their own.
-        from apps.pipelines.templatetags.batch_extras import duration_min
+    # The base measurements this clip produced, not derived answers.
+    # Entries/Exits/Nests/Trips were four ways of slicing the event table,
+    # and on a pipeline that measured none of them they were four zeros —
+    # which reads as "nothing happened" rather than "nothing was asked".
+    # Trips and visits are reads over these; the reader can do their own.
+    from apps.pipelines.templatetags.batch_extras import duration_min
 
-        stats = result.summary_stats or {}
-        # The tiles count the tables on this page. They used to read
-        # JobResult.total_events and JobResult.interaction_count — the worker's
-        # own counters — so a clip could head a 38-row events table with
-        # "Events 0", and the tile disagreed with both the table under it and
-        # the CSV beside it. Tracks stays the worker's figure because the
-        # tracking table IS the worker's file.
-        measured = ctx.get("measured") or set()
+    stats = result.summary_stats or {}
+    # The tiles count the tables on this page. They used to read
+    # JobResult.total_events and JobResult.interaction_count — the worker's
+    # own counters — so a clip could head a 38-row events table with
+    # "Events 0", and the tile disagreed with both the table under it and
+    # the CSV beside it. Tracks stays the worker's figure because the
+    # tracking table IS the worker's file.
+    measured = ctx.get("measured") or set()
 
-        def _count(kind, key):
-            if kind not in measured:
-                return "—"
-            return (ctx.get(key) or {}).get("total", 0)
+    def _count(kind, key):
+        if kind not in measured:
+            return "—"
+        return (ctx.get(key) or {}).get("total", 0)
 
-        tiles = [
-            {"label": "Tracks", "value": result.unique_tracks, "color": "text-blue-600"},
-            {"label": "Events", "value": _count("events", "events_data"),
-             "color": "text-gray-900",
-             "hint": "" if "events" in measured else "No Events step in this pipeline",
-             "review": ctx.get("review_counts")},
-            {"label": "Interactions", "value": _count("interactions", "interactions_data"),
-             "color": "text-purple-600",
-             "hint": "" if "interactions" in measured else "No Interactions step in this pipeline"},
-        ]
-        if job.video.duration_seconds:
-            # Part of a clip (memory/53): the length analysed, of the whole.
-            window = _window_frames(job.config or {}, job.video)
-            value = duration_min(job.video.duration_seconds)
-            if window:
-                start = float((job.config or {}).get("start_seconds") or 0)
-                end = float((job.config or {}).get("end_seconds") or job.video.duration_seconds)
-                value = f"{duration_min(max(end - start, 0))} of {value}"
-            tiles.append({"label": "Length", "value": value, "color": "text-gray-900"})
-        if job.execution_seconds:
-            tiles.append({"label": "GPU time",
-                          "value": duration_min(job.execution_seconds),
-                          "color": "text-gray-500"})
-        ctx["stat_tiles"] = tiles
+    tiles = [
+        {"label": "Tracks", "value": result.unique_tracks, "color": "text-blue-600"},
+        {"label": "Events", "value": _count("events", "events_data"),
+         "color": "text-gray-900",
+         "hint": "" if "events" in measured else "No Events step in this pipeline",
+         "review": ctx.get("review_counts")},
+        {"label": "Interactions", "value": _count("interactions", "interactions_data"),
+         "color": "text-purple-600",
+         "hint": "" if "interactions" in measured else "No Interactions step in this pipeline"},
+    ]
+    if job.video.duration_seconds:
+        # Part of a clip (memory/53): the length analysed, of the whole.
+        window = _window_frames(job.config or {}, job.video)
+        value = duration_min(job.video.duration_seconds)
+        if window:
+            start = float((job.config or {}).get("start_seconds") or 0)
+            end = float((job.config or {}).get("end_seconds") or job.video.duration_seconds)
+            value = f"{duration_min(max(end - start, 0))} of {value}"
+        tiles.append({"label": "Length", "value": value, "color": "text-gray-900"})
+    if job.execution_seconds and not public:
+        tiles.append({"label": "GPU time",
+                      "value": duration_min(job.execution_seconds),
+                      "color": "text-gray-500"})
+    ctx["stat_tiles"] = tiles
 
-        # Per-track crops (for later species ID): presign each track's crop keys.
-        manifest = stats.get("crops_manifest") or {}
-        # Each track's species / marker vote (worker, after tracking).
-        by_track = (stats.get("identification") or {}).get("by_track") or {}
-        if stats.get("track_votes_csv"):
-            ctx["track_votes_url"] = _generate_presigned_url(stats["track_votes_csv"])
-        track_crops = []
-        total_crops = 0
-        if manifest:
-            for track_id in sorted(manifest, key=lambda t: int(t) if str(t).isdigit() else t):
-                keys = manifest[track_id] or []
-                thumbs = [u for k in keys if (u := _generate_presigned_url(k))]
-                if thumbs:
-                    track_crops.append({
-                        "track_id": track_id, "crops": thumbs,
-                        "ident": by_track.get(str(track_id)) or {},
-                        # How many the track has in all (worker records it;
-                        # None on older jobs, which still get the button).
-                        "total": (stats.get("crops_per_track") or {}).get(str(track_id)),
-                    })
-                    total_crops += len(thumbs)
-        ctx["track_crops"] = track_crops
-        # The manifest holds a sample per track; the real count rides beside it.
-        ctx["total_crops"] = stats.get("crops_total") or total_crops
-        if result.crops_csv_path:
-            ctx["crops_csv_url"] = _generate_presigned_url(result.crops_csv_path)
-
-        # Annotated-video generation state (post-analysis, on demand).
-        ann = (job.config or {}).get("annotate") or {}
-        ctx["annotate_status"] = ann.get("status", "")
-        ctx["can_annotate"] = bool(tracking_path) and ann.get("status") != "processing"
-        if ctx["can_annotate"]:
-            from apps.accounts import quota
-            # Shown in GPU-hours, never seconds (the template converts).
-            ctx["render_gpu_seconds"] = (quota.seconds_per_unit("annotated_video", quota.VIDEO_INSTANCE)
-                                         * quota.clip_seconds(job.video))
-            ctx["render_layers"] = [
-                ("boxes", "Boxes and ids"), ("species", "Species on the label"),
-                ("trails", "Trails (last 2 s)"), ("lost", "Lost tracks (dashed)"),
-                ("regions", "ROI and reference objects"), ("events", "Events"),
-                ("interactions", "Interactions"), ("clock", "Clock (clip time and timestamp)"),
-            ]
-
+    if public:
+        # No crops, renders or per-crop files on a share link (memory/89).
+        ctx["track_crops"] = []
         return ctx
+
+    # Per-track crops (for later species ID): presign each track's crop keys.
+    manifest = stats.get("crops_manifest") or {}
+    # Each track's species / marker vote (worker, after tracking).
+    by_track = (stats.get("identification") or {}).get("by_track") or {}
+    if stats.get("track_votes_csv"):
+        ctx["track_votes_url"] = _generate_presigned_url(stats["track_votes_csv"])
+    track_crops = []
+    total_crops = 0
+    if manifest:
+        for track_id in sorted(manifest, key=lambda t: int(t) if str(t).isdigit() else t):
+            keys = manifest[track_id] or []
+            thumbs = [u for k in keys if (u := _generate_presigned_url(k))]
+            if thumbs:
+                track_crops.append({
+                    "track_id": track_id, "crops": thumbs,
+                    "ident": by_track.get(str(track_id)) or {},
+                    # How many the track has in all (worker records it;
+                    # None on older jobs, which still get the button).
+                    "total": (stats.get("crops_per_track") or {}).get(str(track_id)),
+                })
+                total_crops += len(thumbs)
+    ctx["track_crops"] = track_crops
+    # The manifest holds a sample per track; the real count rides beside it.
+    ctx["total_crops"] = stats.get("crops_total") or total_crops
+    if result.crops_csv_path:
+        ctx["crops_csv_url"] = _generate_presigned_url(result.crops_csv_path)
+
+    # Annotated-video generation state (post-analysis, on demand).
+    ann = (job.config or {}).get("annotate") or {}
+    ctx["annotate_status"] = ann.get("status", "")
+    ctx["can_annotate"] = bool(tracking_path) and ann.get("status") != "processing"
+    if ctx["can_annotate"]:
+        from apps.accounts import quota
+        # Shown in GPU-hours, never seconds (the template converts).
+        ctx["render_gpu_seconds"] = (quota.seconds_per_unit("annotated_video", quota.VIDEO_INSTANCE)
+                                     * quota.clip_seconds(job.video))
+        ctx["render_layers"] = [
+            ("boxes", "Boxes and ids"), ("species", "Species on the label"),
+            ("trails", "Trails (last 2 s)"), ("lost", "Lost tracks (dashed)"),
+            ("regions", "ROI and reference objects"), ("events", "Events"),
+            ("interactions", "Interactions"), ("clock", "Clock (clip time and timestamp)"),
+        ]
+
+    return ctx
 
 
 class GenerateAnnotatedVideoView(LoginRequiredMixin, View):
@@ -2519,68 +2550,80 @@ class JobPrimitiveCsvView(LoginRequiredMixin, View):
     """
 
     def get(self, request, pk, kind):
-        import csv as _csv
-
-        from apps.pipelines import executors as pipeline_executors
-        from apps.pipelines import primitives
-
-        from apps.pipelines import tracks as track_tables
-
-        if kind not in ("events", "interactions", "tracks", "tracking", "detections", "trips"):
+        if kind not in CLIP_CSV_KINDS:
             raise Http404("Unknown table.")
         job = get_object_or_404(Job.objects.for_viewer(request.user).filter(
             clip_access(request.user, photos=True)), pk=pk)
-        pipeline_executors.pin_run(job, request.GET.get("run"))
-        from apps.pipelines import aggregate, interaction_review, period
-        from apps.pipelines import review as event_review
-        run = event_review.run_for_job(job)
+        return clip_csv_response(job, kind, request.GET.get("run"))
 
-        from apps.pipelines.retrack.run import effective_result
-        result = effective_result(job)
-        tracking = (_load_csv_from_storage(getattr(result, "tracking_csv_path", "") or "")
-                    if kind in ("tracks", "tracking") else {})
-        tracks_rows, by_track, fps, start = job_tracks(job, tracking)
-        if kind == "trips":
-            if run is None or not period.has_trips(run.pipeline):
-                raise Http404("This clip's pipeline has no Trips step.")
-            # Only trips inside this clip; the batch's Trips CSV pairs across clips.
-            rows = period.trip_rows([run], event_review.reviewed_runs([run]),
-                                    event_review.trip_calls([run]))
-            fields = aggregate.PROVENANCE_FIELDS + period.TRIP_FIELDS
-        elif kind == "tracks":
-            rows, fields = tracks_rows, track_tables.TRACK_FIELDS
-        elif kind == "tracking":
-            rows = track_tables.tracking_export(_table_dicts(tracking), by_track, fps, start)
-            fields = track_tables.TRACKING_FIELDS
-        elif kind == "detections":
-            detections = _load_csv_from_storage(getattr(result, "detections_csv_path", "") or "")
-            rows = track_tables.detections_export(_table_dicts(detections), fps, start)
-            fields = track_tables.DETECTION_FIELDS
-        else:
-            if kind not in pipeline_executors.measured_kinds(job):
-                raise Http404(f"This clip's pipeline has no {kind} step.")
-            rows = track_tables.primitive_with_identity(
-                kind, pipeline_executors.primitives_for_job(job, kind), by_track, fps, start,
-                reviews=(event_review.summaries_for_job(job) if kind == "events"
-                         else interaction_review.summaries_for_job(job)),
-                added=(event_review.added_for_job(job) if kind == "events"
-                       else interaction_review.added_for_job(job)))
-            if kind == "events":
-                done = "true" if run and run.pk in event_review.reviewed_runs([run]) else "false"
-                rows = [{**r, "clip_reviewed": done} for r in rows]
-            fields = (list(primitives.EVENT_FIELDS) + track_tables.IDENTITY_FIELDS + ["clip_reviewed"]
-                      if kind == "events" else
-                      list(primitives.INTERACTION_FIELDS) + track_tables.IDENTITY_FIELDS
-                      + ["with_species", "with_marker_id"])
-        table = _rows_as_table(rows, fields)
 
-        response = HttpResponse(content_type="text/csv")
-        response["Content-Disposition"] = (
-            f'attachment; filename="{kind}_job_{job.pk}.csv"')
-        writer = _csv.writer(response)
-        writer.writerow(table["headers"])
-        writer.writerows(table["rows"])
-        return response
+CLIP_CSV_KINDS = ("events", "interactions", "tracks", "tracking", "detections", "trips")
+
+
+def clip_csv_response(job, kind, run_param, drop_locations=False):
+    """One clip's table as CSV: the clip page's download, and a share link's
+    (memory/89; ``drop_locations`` unless the owner shared them)."""
+    import csv as _csv
+
+    from apps.pipelines import executors as pipeline_executors
+    from apps.pipelines import primitives
+
+    from apps.pipelines import tracks as track_tables
+
+    pipeline_executors.pin_run(job, run_param)
+    from apps.pipelines import aggregate, interaction_review, period
+    from apps.pipelines import review as event_review
+    run = event_review.run_for_job(job)
+
+    from apps.pipelines.retrack.run import effective_result
+    result = effective_result(job)
+    tracking = (_load_csv_from_storage(getattr(result, "tracking_csv_path", "") or "")
+                if kind in ("tracks", "tracking") else {})
+    tracks_rows, by_track, fps, start = job_tracks(job, tracking)
+    if kind == "trips":
+        if run is None or not period.has_trips(run.pipeline):
+            raise Http404("This clip's pipeline has no Trips step.")
+        # Only trips inside this clip; the batch's Trips CSV pairs across clips.
+        rows = period.trip_rows([run], event_review.reviewed_runs([run]),
+                                event_review.trip_calls([run]))
+        fields = aggregate.PROVENANCE_FIELDS + period.TRIP_FIELDS
+    elif kind == "tracks":
+        rows, fields = tracks_rows, track_tables.TRACK_FIELDS
+    elif kind == "tracking":
+        rows = track_tables.tracking_export(_table_dicts(tracking), by_track, fps, start)
+        fields = track_tables.TRACKING_FIELDS
+    elif kind == "detections":
+        detections = _load_csv_from_storage(getattr(result, "detections_csv_path", "") or "")
+        rows = track_tables.detections_export(_table_dicts(detections), fps, start)
+        fields = track_tables.DETECTION_FIELDS
+    else:
+        if kind not in pipeline_executors.measured_kinds(job):
+            raise Http404(f"This clip's pipeline has no {kind} step.")
+        rows = track_tables.primitive_with_identity(
+            kind, pipeline_executors.primitives_for_job(job, kind), by_track, fps, start,
+            reviews=(event_review.summaries_for_job(job) if kind == "events"
+                     else interaction_review.summaries_for_job(job)),
+            added=(event_review.added_for_job(job) if kind == "events"
+                   else interaction_review.added_for_job(job)))
+        if kind == "events":
+            done = "true" if run and run.pk in event_review.reviewed_runs([run]) else "false"
+            rows = [{**r, "clip_reviewed": done} for r in rows]
+        fields = (list(primitives.EVENT_FIELDS) + track_tables.IDENTITY_FIELDS + ["clip_reviewed"]
+                  if kind == "events" else
+                  list(primitives.INTERACTION_FIELDS) + track_tables.IDENTITY_FIELDS
+                  + ["with_species", "with_marker_id"])
+    if drop_locations:
+        from apps.pipelines.sharing import without_locations
+        fields = without_locations(fields)
+    table = _rows_as_table(rows, fields)
+
+    response = HttpResponse(content_type="text/csv")
+    response["Content-Disposition"] = (
+        f'attachment; filename="{kind}_job_{job.pk}.csv"')
+    writer = _csv.writer(response)
+    writer.writerow(table["headers"])
+    writer.writerows(table["rows"])
+    return response
 
 
 def job_tracks(job, tracking):

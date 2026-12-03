@@ -49,49 +49,79 @@ def _shared_or_404(token, ids_only=False):
 
 @require_GET
 def public_batch(request, token):
+    """The batch page, read-only (memory/89): its Outcome card, clip rows and
+    downloads, from the same functions, less what memory/47 leaves out."""
     share, runs, off = _share_or_off(request, token)
     if off:
         return off
 
+    from . import batches, batchstats, listing, tube_views
     from .registry import pipeline_input_kind
-    from .views import _backfill_interactions_paths
 
-    rows = aggregate.batch_rows(runs)
-    outcome = aggregate.batch_summary(rows)
-    devices = aggregate.batch_devices(rows)
+    pipeline = runs[0].pipeline
     photos = pipeline_input_kind(runs[0].steps) == "photo"
+    actions = batches.review_actions(share.batch_id)
+    counted = None if len(actions) == len(batches.ACTIONS) else actions
+    rows = aggregate.batch_rows(runs, counted)
     if photos:
-        downloads = [{"kind": "photos", "label": "Photos",
-                      "hint": "One row per insect: photo, time taken, box, class, "
-                              "species and its confidence."}]
-    else:
-        sources, _ = aggregate.collect_sources(runs)
-        _backfill_interactions_paths(sources)
-        downloads = aggregate.available_downloads(sources, runs)
-
+        for row in rows:
+            row["photo"] = aggregate.photo_counts(row["run"])
+    # Each clip's tube layout, from its listing (as the batch page reads it).
+    layouts = {r["run"].pk: r.get("layout") for r in listing.rows(
+        PipelineRun.objects.filter(batch_id=share.batch_id, user=share.created_by))}
     for row in rows:
-        outs = [o for k, o in aggregate.analyzer_outputs(row["run"]) if k == "interactions"]
-        row["contact_sec"] = (round(sum(float(o.get("total_duration_sec") or 0) for o in outs), 1)
-                              if outs else None)
+        row["layout"] = row.get("layout") or layouts.get(row["run"].pk)
+        row["attrs"] = public_row_attrs(row, photos, share.show_locations)
+    stats = batchstats.totals(runs, rows, share.batch_id, pipeline, counted, photos,
+                              can_share=False)
+    tubes = None if photos else tube_views.summary(rows)
+    if tubes and not share.show_locations:
+        tubes["sites"] = {}
+
     whens = [r["when"] for r in rows if r["when"]]
+    outcome = aggregate.batch_summary(rows)
     sharing.record_view(share)
-    from . import batches
     return _no_index(render(request, "pipelines/batch_public.html", {
         "share": share,
         "token": token,
-        "pipeline": runs[0].pipeline,
-        "batch_name": batches.title(share.batch_id, runs[0].pipeline),
+        "pipeline": pipeline,
+        "batch_name": batches.title(share.batch_id, pipeline),
         "rows": rows,
         "outcome": outcome,
-        "devices": devices,
+        "references": stats.get("references") or {"count": 0, "source": "none", "unplaceable": 0},
+        "tube_summary": tubes,
+        "devices": aggregate.batch_devices(rows),
         "batch_days": aggregate.batch_days(rows),
-        "contact": None if photos else sharing.contact_by_reference(runs),
-        "downloads": downloads,
+        "downloads": stats.get("downloads") or [],
         "photos": photos,
         "first_when": min(whens) if whens else None,
         "last_when": max(whens) if whens else None,
         "running": outcome["running"],
     }))
+
+
+def public_row_attrs(row, photos, show_locations):
+    """``aggregate.row_attrs`` for the share page: what the clip filter needs,
+    less the clip's file name, error text, reviewers' names and, unless the
+    owner shared locations, its site."""
+    attrs = aggregate.row_attrs(row, photos)
+    for key in ("by", "pick", "run", "video"):
+        attrs.pop(key, None)
+    if attrs["status"] == "cancelled":
+        attrs["status"] = "failed"          # "Didn't finish" on the share page
+    device = row["video"].device if row["video"] else None
+    when = row["when"]
+    if when is not None:
+        from django.utils import timezone
+
+        when = timezone.localtime(when) if timezone.is_aware(when) else when
+    site = row["site"] if show_locations else ""
+    attrs["text"] = " ".join(filter(None, [
+        site, device.name if device else "",
+        f"{when.day} {when:%b %Y %H:%M}" if when else ""]))
+    if not show_locations:
+        attrs.pop("site", None)
+    return attrs
 
 
 @require_GET
@@ -148,3 +178,37 @@ def public_overlay(request, token, job_pk):
         raise Http404("Not in this batch.")
     job = get_object_or_404(Job.objects.select_related("video"), pk=job_pk)
     return _no_index(overlay_response(request, job, cache_control="private, max-age=600"))
+
+
+def _shared_clip(token, job_pk):
+    """``(share, run, job)`` for a clip of the shared batch, or 404."""
+    from apps.analysis.models import Job
+
+    share, runs = _shared_or_404(token, ids_only=True)
+    run = next((r for r in runs if r.gpu_job_id == job_pk), None)
+    if run is None:
+        raise Http404("Not in this batch.")
+    job = get_object_or_404(Job.objects.select_related("video", "video__device"), pk=job_pk)
+    return share, run, job
+
+
+@require_GET
+def public_clip(request, token, job_pk):
+    """A shared clip's page: the signed-in clip page, read-only (memory/89)."""
+    from apps.analysis.views import results_context
+
+    share, run, job = _shared_clip(token, job_pk)
+    ctx = results_context(request, job, str(run.pk), {}, share=share)
+    ctx.update({"share": share, "token": token})
+    return _no_index(render(request, "analysis/results.html", ctx))
+
+
+@require_GET
+def public_clip_csv(request, token, job_pk, kind):
+    from apps.analysis.views import CLIP_CSV_KINDS, clip_csv_response
+
+    if kind not in CLIP_CSV_KINDS:
+        raise Http404("Unknown table.")
+    share, run, job = _shared_clip(token, job_pk)
+    return _no_index(clip_csv_response(job, kind, str(run.pk),
+                                       drop_locations=not share.show_locations))

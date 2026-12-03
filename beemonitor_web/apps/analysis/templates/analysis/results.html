@@ -1,4 +1,4 @@
-{% extends "base.html" %}
+{% extends base_template|default:"base.html" %}
 {% load video_filters %}
 {% block title %}Results - Job #{{ job.pk }} - BeeMonitor{% endblock %}
 
@@ -66,7 +66,7 @@
   <div class="px-6 py-4">
     <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
       {% if events_data.rows %}
-      <a href="{% url 'analysis:results_csv' job.pk 'events' %}{{ run_q }}"
+      <a href="{{ csv_urls.events }}"
          class="flex items-center justify-center gap-2 px-4 py-3 bg-green-50 border border-green-200 rounded-lg hover:bg-green-100 transition">
         <svg class="w-5 h-5 text-green-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
           <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 10v6m0 0l-3-3m3 3l3-3m2 8H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/>
@@ -76,7 +76,7 @@
       {% endif %}
 
       {% if detections_csv_url %}
-      <a href="{% url 'analysis:results_csv' job.pk 'detections' %}"
+      <a href="{{ csv_urls.detections }}"
          class="flex items-center justify-center gap-2 px-4 py-3 bg-indigo-50 border border-indigo-200 rounded-lg hover:bg-indigo-100 transition"
          title="Every raw detection, before the tracker associated them into trajectories.">
         <svg class="w-5 h-5 text-indigo-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -87,7 +87,7 @@
       {% endif %}
 
       {% if tracking_csv_url %}
-      <a href="{% url 'analysis:results_csv' job.pk 'tracking' %}"
+      <a href="{{ csv_urls.tracking }}"
          class="flex items-center justify-center gap-2 px-4 py-3 bg-blue-50 border border-blue-200 rounded-lg hover:bg-blue-100 transition">
         <svg class="w-5 h-5 text-blue-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
           <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 10v6m0 0l-3-3m3 3l3-3m2 8H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/>
@@ -97,7 +97,7 @@
       {% endif %}
 
       {% if has_trips %}
-      <a href="{% url 'analysis:results_csv' job.pk 'trips' %}{{ run_q }}"
+      <a href="{{ csv_urls.trips }}"
          title="Trips that start and end in this clip. Trips across clips are in the batch's Trips CSV."
          class="flex items-center justify-center px-4 py-3 border border-amber-300 rounded-lg text-amber-700 hover:bg-amber-50">
         <svg class="w-5 h-5 mr-2" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/></svg>
@@ -106,7 +106,7 @@
       {% endif %}
 
       {% if "interactions" in measured %}
-      <a href="{% url 'analysis:results_csv' job.pk 'interactions' %}{{ run_q }}"
+      <a href="{{ csv_urls.interactions }}"
          class="flex items-center justify-center px-4 py-3 border border-teal-300 rounded-lg text-teal-700 hover:bg-teal-50">
         <svg class="w-5 h-5 mr-2" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/></svg>
         Interactions CSV
@@ -142,7 +142,7 @@
     <h2 class="text-lg font-medium text-gray-900">Events ({{ events_data.total }} rows)</h2>
     <div class="flex gap-4 items-center">
       {% comment %}The download and the rows above it are built by the same exporter (memory/60).{% endcomment %}
-      <a href="{% url 'analysis:results_csv' job.pk 'events' %}{{ run_q }}" class="text-sm text-amber-600 hover:underline">Download CSV</a>
+      <a href="{{ csv_urls.events }}" class="text-sm text-amber-600 hover:underline">Download CSV</a>
       <button @click="show = !show" class="text-sm text-gray-500 hover:text-gray-700">
         <span x-show="!show">Show Table</span>
         <span x-show="show">Hide Table</span>
@@ -179,7 +179,7 @@
   <div class="px-6 py-4 border-b border-gray-200 flex justify-between items-center">
     <h2 class="text-lg font-medium text-gray-900">Tracks ({{ tracks_data.total }})</h2>
     <div class="flex gap-4 items-center">
-      <a href="{% url 'analysis:results_csv' job.pk 'tracks' %}" class="text-sm text-amber-600 hover:underline">Download CSV</a>
+      <a href="{{ csv_urls.tracks }}" class="text-sm text-amber-600 hover:underline">Download CSV</a>
       <button @click="show = !show" class="text-sm text-gray-500 hover:text-gray-700">
         <span x-show="!show">Show Table</span>
         <span x-show="show">Hide Table</span>
@@ -216,7 +216,7 @@
     <h2 class="text-lg font-medium text-gray-900">Tracking Data ({{ tracking_data.total }} rows)</h2>
     <div class="flex gap-4 items-center">
       {% if tracking_csv_url %}
-      <a href="{% url 'analysis:results_csv' job.pk 'tracking' %}" class="text-sm text-amber-600 hover:underline">Download CSV</a>
+      <a href="{{ csv_urls.tracking }}" class="text-sm text-amber-600 hover:underline">Download CSV</a>
       {% endif %}
       <button @click="show = !show" class="text-sm text-gray-500 hover:text-gray-700">
         <span x-show="!show">Show Table</span>
@@ -258,7 +258,7 @@
         The computed table, not the worker's file — the download and the rows
         above it have to be the same thing.
       {% endcomment %}
-      <a href="{% url 'analysis:results_csv' job.pk 'interactions' %}{{ run_q }}" class="text-sm text-teal-600 hover:underline">Download CSV</a>
+      <a href="{{ csv_urls.interactions }}" class="text-sm text-teal-600 hover:underline">Download CSV</a>
       <button @click="show = !show" class="text-sm text-gray-500 hover:text-gray-700">
         <span x-show="!show">Show Table</span>
         <span x-show="show">Hide Table</span>

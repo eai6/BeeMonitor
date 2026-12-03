@@ -56,10 +56,12 @@ def set_review_actions(batch_id, user, actions):
     return chosen
 
 
-def neighbours(run):
+def neighbours(run, share=None):
     """Where a clip sits in its batch, for previous/next on its results page:
     ``{position, total, prev, next, batch_url}`` (prev/next are
-    ``{url, title}`` or None), in recording order; None outside a batch."""
+    ``{url, title}`` or None), in recording order; None outside a batch.
+    ``share``: a share link's clip page (memory/89): the sharer's clips, every
+    URL under the link, and times for titles rather than file names."""
     from django.urls import reverse
 
     from apps.videos.models import Video
@@ -70,17 +72,21 @@ def neighbours(run):
     if run is None or not run.batch_id:
         return None
     # Not the contexts (memory/75): each run's job is its own column.
-    runs = list(PipelineRun.objects.filter(batch_id=run.batch_id,
-                                           status=PipelineRun.Status.COMPLETED)
-                .only("pk", "steps", "batch_id", "gpu_job_id"))
+    qs = PipelineRun.objects.filter(batch_id=run.batch_id, status=PipelineRun.Status.COMPLETED)
+    if share is not None:
+        qs = qs.filter(user=share.created_by)
+    runs = list(qs.only("pk", "steps", "batch_id", "gpu_job_id"))
     videos = Video.everything.in_bulk([v for r in runs if (v := run_video_id(r))])
     clips = []
     for r in runs:
         video, job = videos.get(run_video_id(r)), r.gpu_job_id
         if video is None or not job:
             continue
+        name = video.title or f"Video {video.pk}"
+        if share is not None:
+            name = video.recorded_at.strftime("%-d %b, %H:%M") if video.recorded_at else "clip"
         clips.append((video.recorded_at is None, video.recorded_at, video.title or "", str(r.pk),
-                      job, video.title or f"Video {video.pk}"))
+                      job, name))
     clips.sort(key=lambda c: c[:4])
     at = next((i for i, c in enumerate(clips) if c[3] == str(run.pk)), None)
     if at is None:
@@ -90,9 +96,12 @@ def neighbours(run):
         if not 0 <= i < len(clips):
             return None
         c = clips[i]
+        if share is not None:
+            return {"url": reverse("public_clip", args=[share.token, c[4]]), "title": c[5]}
         return {"url": reverse("analysis:results", args=[c[4]]) + f"?run={c[3]}", "title": c[5]}
 
     return {"position": at + 1, "total": len(clips), "prev": link(at - 1), "next": link(at + 1),
-            "batch_url": reverse("pipelines:batch_detail", args=[run.batch_id]),
+            "batch_url": (reverse("public_batch", args=[share.token]) if share is not None
+                          else reverse("pipelines:batch_detail", args=[run.batch_id])),
             "batch_name": title(run.batch_id, getattr(run, "pipeline", None))}
 

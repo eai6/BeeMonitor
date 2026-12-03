@@ -99,22 +99,20 @@
       <select data-filter="sort" class="h-9 border border-gray-300 rounded-md px-2 text-[13px] bg-white">
         <option value="old">Oldest first</option>
         <option value="new">Newest first</option>
-        {% if photos %}{% if not public %}
+        {% if photos %}
         <option value="insects">Most insects</option>
         <option value="species">Most species</option>
-        {% endif %}{% else %}
+        {% else %}
         <option value="tracks">Most tracks</option>
-        {% if public %}<option value="contact">Most contact time</option>
-        {% else %}<option value="events">Most events</option>
+        <option value="events">Most events</option>
         <option value="inter">Most interactions</option>
-        <option value="length">Longest</option>{% endif %}
+        <option value="length">Longest</option>
         {% endif %}
       </select>
     </label>
   </div>
 
   {% comment %} What the analysis found. A blank box filters nothing. {% endcomment %}
-  {% if not public or not photos %}
   <div id="cf-results" hidden class="flex flex-wrap items-center gap-4 px-4 pb-2.5 text-xs text-gray-700">
     {% if photos %}
     <label class="flex items-center gap-1.5">Insects at least
@@ -124,20 +122,14 @@
     {% else %}
     <label class="flex items-center gap-1.5">Tracks at least
       <input type="number" min="0" data-filter-min="tracks" class="w-16 h-8 border border-gray-300 rounded-md px-1.5 text-[13px]"></label>
-    {% if public %}
-    <label class="flex items-center gap-1.5">Contact at least
-      <input type="number" min="0" step="0.1" data-filter-min="contact" class="w-16 h-8 border border-gray-300 rounded-md px-1.5 text-[13px]"> s</label>
-    {% else %}
     <label class="flex items-center gap-1.5">Events at least
       <input type="number" min="0" data-filter-min="events" class="w-16 h-8 border border-gray-300 rounded-md px-1.5 text-[13px]"></label>
     <label class="flex items-center gap-1.5">Interactions at least
       <input type="number" min="0" data-filter-min="inter" class="w-16 h-8 border border-gray-300 rounded-md px-1.5 text-[13px]"></label>
-    {% endif %}
     <label class="flex items-center gap-1.5">
       <input type="checkbox" data-filter="empty" value="1"> Only clips with no tracks</label>
     {% endif %}
   </div>
-  {% endif %}
 
   {% if select and not photos %}
   {% comment %}Selected clips: update or take out of the batch (memory/73).{% endcomment %}

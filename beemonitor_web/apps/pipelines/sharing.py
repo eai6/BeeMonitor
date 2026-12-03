@@ -77,33 +77,6 @@ def record_view(share):
         view_count=share.view_count + 1, last_viewed_at=timezone.now())
 
 
-def contact_by_reference(runs):
-    """Interactions and contact time per reference across the batch.
-
-    Read from the interaction analyzers' own summaries, already saved with each
-    run, so this costs no S3 reads.
-    """
-    from . import aggregate
-
-    outputs = [out for run in runs if run.status == run.Status.COMPLETED
-               for kind, out in aggregate.analyzer_outputs(run) if kind == "interactions"]
-    if not outputs:
-        return None
-    totals = aggregate.aggregate_interactions(outputs)
-    refs = totals["per_reference"]
-    contact = sum(r["duration_sec"] for r in refs) or 0.0
-    longest = max((r["duration_sec"] for r in refs), default=0.0) or 1.0
-    for r in refs:
-        r["share_pct"] = round(100 * r["duration_sec"] / contact) if contact else 0
-        r["bar_pct"] = round(100 * r["duration_sec"] / longest)
-    refs.sort(key=lambda r: (-r["duration_sec"], r["id"]))
-    return {
-        "interactions": sum(r["interactions"] for r in refs),
-        "contact_sec": round(contact, 1),
-        "per_reference": refs,
-    }
-
-
 def batch_csv(runs, batch_id, kind):
     """``(filename, fieldnames, rows)`` for one combined batch table.
 

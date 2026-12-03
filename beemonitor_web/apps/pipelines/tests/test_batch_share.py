@@ -23,7 +23,7 @@ BATCH = "3f2a91c0-0000-4000-8000-00000000a11c"
 OTHER_BATCH = "3f2a91c0-0000-4000-8000-00000000b22d"
 
 
-class BatchShareTests(TestCase):
+class _SharedBatch(TestCase):
     def setUp(self):
         self.owner = User.objects.create_user("owner", password="x")
         self.device = Device.objects.create(
@@ -77,6 +77,8 @@ class BatchShareTests(TestCase):
     def _public(self, share, name="public_batch", *args):
         return self.client.get(reverse(name, args=[share.token, *args]))
 
+
+class BatchShareTests(_SharedBatch):
     # ── the owner ────────────────────────────────────────────────────────────
 
     def test_the_owner_turns_a_link_on_with_videos_and_without_locations(self):
@@ -124,10 +126,28 @@ class BatchShareTests(TestCase):
         self.assertEqual(r["X-Robots-Tag"], "noindex, nofollow")
         html = r.content.decode()
         self.assertIn("Pollen assay", html)
-        self.assertIn("reference_12", html)
-        self.assertIn("10.0 s", html)
-        self.assertIn("80%", html)  # reference_12's share of 12.5 s of contact
         self.assertIn(f"/s/{share.token}/data/interactions.csv", html)
+
+    def test_it_is_the_batch_page_read_only(self):
+        """The batch page's Outcome card and clip table (memory/89), not the
+        old contact-time page."""
+        share = self._turn_on()
+
+        html = self._public(share).content.decode()
+
+        self.assertIn("Outcome", html)
+        for column in ("Tracks", "Events", "Interactions", "Reviewed", "Length"):
+            self.assertIn(f'<div class="text-right">{column}</div>', html)
+        self.assertIn('data-f-inter="3"', html)     # the clip's interactions
+        self.assertNotIn("Contact time by reference", html)
+        self.assertNotIn("reference_12", html)
+        # A clip opens its own read-only page, under the link.
+        self.assertIn(f'data-href="/s/{share.token}/clips/{self.job.pk}/"', html)
+        # Nothing of the owner's page: no select boxes, no clip file names,
+        # no reviewers' names in the filter.
+        self.assertNotIn("data-pick", html)
+        self.assertNotIn("data-f-by", html)
+        self.assertNotIn('title="Unit 3 · a"', html)
 
     def test_the_public_page_leaves_out_what_is_private(self):
         html = self._public(self._turn_on()).content.decode()
@@ -210,3 +230,61 @@ class BatchShareTests(TestCase):
 
         self.assertEqual(r.status_code, 404)
         self.assertContains(r, "isn't shared any more", status_code=404)
+
+
+class SharedClipPageTests(_SharedBatch):
+    """A shared clip's page: the signed-in clip page, read-only (memory/89)."""
+
+    def setUp(self):
+        super().setUp()
+        self.share = self._turn_on()
+        patcher = mock.patch("apps.analysis.views._load_csv_from_storage", return_value={})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def page(self, job=None):
+        return self._public(self.share, "public_clip", (job or self.job).pk)
+
+    def test_it_opens_without_signing_in(self):
+        r = self.page()
+
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r["X-Robots-Tag"], "noindex, nofollow")
+        html = r.content.decode()
+        self.assertIn("Video with tracks", html)
+        self.assertIn(f'data-overlay="/s/{self.share.token}/tracks/{self.job.pk}.json"', html)
+        self.assertIn(f"/s/{self.share.token}/clip/{self.video.pk}/video", html)
+        self.assertIn(f"/s/{self.share.token}/clips/{self.job.pk}/interactions.csv", html)
+        self.assertIn(f'href="/s/{self.share.token}/"', html)     # back to the batch
+
+    def test_it_is_read_only(self):
+        html = self.page().content.decode()
+
+        for private in ('data-review-url="', 'data-ireview-url="', 'data-add-url="',
+                        "<button type=\"button\" data-rv-done", 'data-crops-url="',
+                        'data-group-url="', "Fix tube positions",
+                        "Render video", "GPU time", "/analysis/", "/videos/", "Logout"):
+            self.assertNotIn(private, html)
+
+    def test_only_this_batchs_clips(self):
+        self.assertEqual(self.page(self.other_job).status_code, 404)
+        self.assertEqual(self._public(self.share, "public_clip_csv", self.other_job.pk,
+                                      "interactions").status_code, 404)
+
+    def test_its_tables_download_under_the_link(self):
+        r = self._public(self.share, "public_clip_csv", self.job.pk, "interactions")
+
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r["Content-Type"], "text/csv")
+        self.assertIn(f"interactions_job_{self.job.pk}.csv", r["Content-Disposition"])
+
+    def test_its_events_and_interactions_reach_the_player(self):
+        """Read live for a visitor who isn't signed in, as for a reviewer."""
+        r = self.client.get(reverse("public_overlay", args=[self.share.token, self.job.pk])
+                            + "?part=events")
+
+        self.assertEqual(r.status_code, 200)
+        body = r.json()
+        self.assertIn("events", body)
+        self.assertIn("interactions", body)
+        self.assertFalse(body.get("can_regroup"))
