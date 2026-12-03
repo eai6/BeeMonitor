@@ -130,3 +130,17 @@
   - **Deploy:** GPU image tag, then Pulumi by the user. Clips run before that replay closely; a chunked clip's later chunks also replay closely, since the merge keeps one chunk's log.
 - **Tests:** `apps/pipelines/tests/test_retrack.py` (13) and `src/beemonitor/tests/test_detections_export.py::UpdateLogTests`.
 
+
+## Fix: a second re-track kept the first one's boxes (2026-12-03)
+- **Reported:** the player showed "21 · lost" where the review said "track 25" at the same moment.
+- **Cause:** every re-track wrote `retrack/<run>/tracking.csv`, and the stored overlay (`overlay.stored_path`, keyed on that path) was never rebuilt. Events are read live, so they took the new numbers; the boxes kept the old ones. The browser also caches the overlay for an hour.
+- **Fix:**
+  - each re-track writes to its own folder, `retrack/<run>/<timestamp>/`;
+  - `overlay.VERSION` 3 → 4, so every stored overlay is rebuilt once, including clips already out of sync;
+  - the overlay URL carries `v=` (a hash of the tracks path on the clip page, `retrack.run.tracks_version(run)` on period review), so the browser's copy follows a re-track.
+- **Test:** `test_retrack.test_a_second_re_track_gets_its_own_boxes` (fails without the fix).
+
+## Deferred: raising the Detect node's confidence as a web re-track
+- Today any change to the Detect node's "Confidence Threshold" counts as a GPU change (`regroup.pipeline_changes`), e.g. 0.45 → 0.50 asked for ~1.29 GPU-hours a clip.
+- A raise could re-track on the web, as the tracker node's "Track detections from confidence" does (memory/86): everything at or above the old threshold is already saved. A lower value still needs the GPU. BeeTrack only.
+- User (2026-12-03): "NO NEED for now". Workaround: leave Detect at its value and set the floor on the tracker node.

@@ -1,6 +1,6 @@
 # 90 — Track numbers in a chunked clip
 
-**Status:** built 2026-12-03, not pushed.
+**Status:** built and pushed 2026-12-03 (47a9824).
 
 ## What the user asked (2026-12-03)
 Track ids like 1000002 on a 35-minute clip: "how could there be 1000002 track number? there
