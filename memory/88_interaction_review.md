@@ -103,6 +103,11 @@ overlaps it most (≥ 50 % overlap), when exactly one does (extends `retrack/vot
   `can_review_interactions` (clip page) and runs with events OR interactions (period.py);
   Add missed offers only what the pipeline has (`data-add-kinds`); Mark clip reviewed stays
   events-only; the review page opens on Interactions when a day has no events.
+- **Strip spans the whole clip** (2026-12-01, asked): bar widths in proportion to the clip.
+- **Interactions added to a pipeline after it ran** (2026-12-02, user saw "No Interactions step"
+  on an events batch): runs keep their own copy of the steps, and Update this batch only
+  refreshed steps a run already had. `regroup.applied_steps` now also adds an Events or
+  Interactions step the pipeline gained (`GAINED`), when everything it reads is in the run.
 - Tests: `apps/pipelines/tests/test_interaction_review.py`; a jsdom drive of the player.
 
 ## Open questions (were)
