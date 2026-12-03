@@ -64,12 +64,14 @@ def _iou(a, b):
     return inter / union if union > 0 else 0.0
 
 
-def stitch(rows, boundaries):
+def stitch(rows, boundaries, renames=None):
     """Merge boundary-split tracks in ``rows`` in place. Returns the join count.
 
     ``rows`` are the merged tracking CSV dicts — absolute frame numbers, track
     ids already namespaced per chunk. ``boundaries`` are the absolute start
-    frames of chunks 1..N-1 (chunk 0's start is not a seam).
+    frames of chunks 1..N-1 (chunk 0's start is not a seam). ``renames``, a
+    dict, is filled with ``{joined id: the id it now has}`` so the clip's other
+    tables (its events) can follow.
     """
     if not rows or not boundaries:
         return 0
@@ -143,6 +145,8 @@ def stitch(rows, boundaries):
             tid = row.get(id_key)
             if tid in parent:
                 row[id_key] = find(tid)
+        if renames is not None:
+            renames.update({tid: find(tid) for tid in parent if find(tid) != tid})
         logger.info("chunk stitch: rejoined %d boundary-split track(s)", joins)
     return joins
 
@@ -159,3 +163,55 @@ def distinct_track_count(rows):
     if not id_key:
         return 0
     return len({row.get(id_key) for row in rows if row.get(id_key) not in (None, "")})
+
+
+# The per-chunk namespace ``_remap_chunk_track_id`` gives a chunk's ids while
+# the seams are joined: chunk i's track n is i * CHUNK_ID_SPAN + n.
+CHUNK_ID_SPAN = 1_000_000
+
+
+def chunk_of_id(tid):
+    """``(chunk index from 0, the tracker's own number)`` of a namespaced id;
+    ``(None, None)`` for one that isn't a number."""
+    try:
+        n = int(float(tid))
+    except (TypeError, ValueError):
+        text = str(tid or "")
+        head, _, rest = text.partition("_")
+        if head.isdigit() and rest:
+            return int(head), rest
+        return None, None
+    return n // CHUNK_ID_SPAN, n % CHUNK_ID_SPAN
+
+
+def renumber(rows, renames=None):
+    """Number a chunked clip's tracks 1, 2, 3 … across the whole clip, in
+    order of chunk and then of the tracker's own numbering, and say on each
+    row which chunk (from 1) the track started in (memory/90). Runs after
+    ``stitch``, on namespaced ids. Returns ``{namespaced id: new id}``, with
+    any ids ``stitch`` joined (``renames``) mapped too, for the clip's other
+    tables."""
+    if not rows:
+        return {}
+    id_key = _field(rows[0], _ID_KEYS)
+    if not id_key:
+        return {}
+
+    def order(tid):
+        chunk, own = chunk_of_id(tid)
+        own_n = own if isinstance(own, int) else 0
+        return (chunk is None, chunk or 0, own_n, str(tid))
+
+    ids = sorted({row.get(id_key) for row in rows if row.get(id_key) not in (None, "")},
+                 key=order)
+    mapping = {tid: str(i) for i, tid in enumerate(ids, start=1)}
+    for row in rows:
+        tid = row.get(id_key)
+        if tid in mapping:
+            chunk, _own = chunk_of_id(tid)
+            row[id_key] = mapping[tid]
+            row["chunk"] = str((chunk or 0) + 1)
+    for joined, kept in (renames or {}).items():
+        if kept in mapping:
+            mapping[joined] = mapping[kept]
+    return mapping

@@ -21,12 +21,12 @@ from __future__ import annotations
 IDENTITY_FIELDS = ["species", "species_confidence", "species_votes",
                    "species_vote_share", "group", "group_share", "counted",
                    "marker_id", "marker_votes", "marker_vote_share"]
-TRACK_FIELDS = (["track_id", "start_time", "end_time", "start_clip_sec", "end_clip_sec",
-                 "duration_sec"] + IDENTITY_FIELDS)
+TRACK_FIELDS = (["track_id", "chunk", "start_time", "end_time", "start_clip_sec",
+                 "end_clip_sec", "duration_sec"] + IDENTITY_FIELDS)
 
 # The Tracking CSV people download: the worker's per-frame table with times
 # added and its internal columns translated (memory/60).
-TRACKING_FIELDS = (["frame", "timestamp", "clip_sec", "track_id", "detected",
+TRACKING_FIELDS = (["frame", "timestamp", "clip_sec", "track_id", "chunk", "detected",
                     "x1", "y1", "x2", "y2", "cx", "cy", "confidence"] + IDENTITY_FIELDS
                    + ["marker_method", "marker_confidence"])
 DETECTION_FIELDS = ["frame", "timestamp", "clip_sec", "x1", "y1", "x2", "y2",
@@ -116,6 +116,20 @@ def _sec(frame, fps):
     return round(float(frame) / float(fps), 3) if fps and frame is not None else ""
 
 
+def chunk_of(row, tid):
+    """Which piece of the clip (from 1) a track came from (memory/90): a long
+    clip is tracked in chunks. The row's own ``chunk`` when it has one; for a
+    clip merged before that column, its old id (chunk i's track n was
+    i × 1,000,000 + n); else 1, a clip tracked in one piece."""
+    own = row.get("chunk") if row else None
+    if own not in (None, ""):
+        return int(_number(own) or 1)
+    n = _number(tid)
+    if n is not None and n >= 1_000_000:
+        return int(n // 1_000_000) + 1
+    return 1
+
+
 def tracking_export(rows, by_track, fps, start=None):
     """The worker's tracking rows as the Tracking CSV columns."""
     from apps.videos import timing
@@ -131,6 +145,7 @@ def tracking_export(rows, by_track, fps, start=None):
             "timestamp": timing.timestamp_at(start, sec) if start and sec != "" else "",
             "clip_sec": sec,
             "track_id": int(_number(tid)) if tid and _number(tid) is not None else tid,
+            "chunk": chunk_of(row, tid) if tid else "",
             "detected": "" if det in (None, "") else int(_number(det) or 0),
             **{k: row.get(k, "") for k in ("x1", "y1", "x2", "y2", "cx", "cy")},
             # A predicted row repeats its last detection's confidence in older
@@ -167,12 +182,13 @@ def track_rows(tracking_rows, by_track=None, fps=None, start=None):
     from apps.videos import timing
 
     by_track = by_track or {}
-    spans = {}
+    spans, chunks = {}, {}
     for row in tracking_rows or []:
         tid = _key(_first(row, _ID_KEYS))
         frame = _number(_first(row, _FRAME_KEYS))
         if tid is None or frame is None:
             continue
+        chunks.setdefault(tid, chunk_of(row, tid))
         s = spans.setdefault(tid, None)
         if not _detected(row):
             continue          # a lost insect's predicted position is not when it was seen
@@ -193,6 +209,7 @@ def track_rows(tracking_rows, by_track=None, fps=None, start=None):
         row = dict.fromkeys(TRACK_FIELDS, "")
         n = _number(tid)
         row["track_id"] = int(n) if n is not None and n == int(n) else tid
+        row["chunk"] = chunks.get(tid) or chunk_of(None, tid)
         if s and fps:
             first, last = _sec(s["first"], fps), _sec(s["last"], fps)
             row.update(start_clip_sec=first, end_clip_sec=last,

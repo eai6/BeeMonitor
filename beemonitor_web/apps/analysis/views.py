@@ -1293,10 +1293,14 @@ def _merge_chunk_results(job, chunks) -> dict:
                   if str(ch.get("start_frame", "")).lstrip("-").isdigit()]
 
     merged_paths = {}
+    # The clip's tracks numbered 1, 2, 3 … across its chunks (memory/90), from
+    # the tracking table; its events follow the same numbering.
+    numbering = {}
     # Detections merge through the same path — they carry no track_id, so the
-    # per-chunk id remap below is a no-op for them.
-    for kind, key in (("events_csv_path", f"{uid}/{mid}/events.csv"),
-                      ("tracking_csv_path", f"{uid}/{mid}/tracking.csv"),
+    # per-chunk id remap below is a no-op for them. Tracking goes first: the
+    # events take its numbering.
+    for kind, key in (("tracking_csv_path", f"{uid}/{mid}/tracking.csv"),
+                      ("events_csv_path", f"{uid}/{mid}/events.csv"),
                       ("detections_csv_path", f"{uid}/{mid}/detections.csv")):
         fieldnames, all_rows = None, []
         for i, res in enumerate(results):
@@ -1306,12 +1310,19 @@ def _merge_chunk_results(job, chunks) -> dict:
             for row in rows:
                 if "track_id" in row:
                     row["track_id"] = _remap_chunk_track_id(row.get("track_id"), i)
+                    if kind != "tracking_csv_path" and numbering:
+                        row["track_id"] = numbering.get(row["track_id"], row["track_id"])
                 all_rows.append(row)
         if kind == "tracking_csv_path" and all_rows:
             # Each chunk restarts its tracker, so a bee mid-flight at a seam
             # arrives as two namespaced ids. Rejoin them before anything counts
-            # or times them.
-            chunk_stitch.stitch(all_rows, boundaries)
+            # or times them, then number them 1, 2, 3 … with their chunk.
+            renames = {}
+            chunk_stitch.stitch(all_rows, boundaries, renames)
+            numbering = chunk_stitch.renumber(all_rows, renames)
+            if "chunk" not in fieldnames:
+                fieldnames.insert(fieldnames.index("track_id") + 1 if "track_id" in fieldnames
+                                  else len(fieldnames), "chunk")
             merged_track_count = chunk_stitch.distinct_track_count(all_rows)
         if fieldnames:
             out = io.StringIO()

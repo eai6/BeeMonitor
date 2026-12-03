@@ -336,6 +336,8 @@ def replay_clip(run, job, base, params):
         if end is not None:
             boundaries.append(end)
     chunk_stitch.stitch(rows, boundaries)
+    # Numbered 1, 2, 3 … across the chunks, each row with its chunk (memory/90).
+    chunk_stitch.renumber(rows)
     return rows, bool(log)
 
 
@@ -489,8 +491,9 @@ def retrack_run(run) -> dict:
     by_track_votes = vote_tracks(votes) if votes else {}
     new_rows = _with_species(new_rows, by_track_votes)
 
+    extra = ["chunk"] if any("chunk" in r for r in new_rows[:1]) else []
     tracking_path = _store(base["tracking_csv_path"], f"{folder}/tracking.csv", new_rows,
-                           TRACKING_COLUMNS + ["taxon_vote_share", "taxon_crops"])
+                           TRACKING_COLUMNS + ["taxon_vote_share", "taxon_crops"] + extra)
     if votes:
         stats["track_votes_csv"] = _store(base["tracking_csv_path"], f"{folder}/track_votes.csv",
                                           votes, list(votes[0].keys()))

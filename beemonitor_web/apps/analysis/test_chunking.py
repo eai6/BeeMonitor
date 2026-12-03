@@ -116,3 +116,47 @@ class MergeChunkResultsTest(TestCase):
         self.assertEqual(merged["summary_stats"]["chunked"], 2)
         self.assertEqual(merged["annotated_video_path"], "")
         self.assertEqual(merged["tracking_csv_path"], "")
+
+
+TRACKING_CSV_0 = (b"frame,track_id,x1,y1,x2,y2\n"
+                  b"100,1,0,0,10,10\n101,1,1,0,11,10\n"
+                  b"298,2,500,500,540,540\n299,2,502,500,542,540\n")
+TRACKING_CSV_1 = (b"frame,track_id,x1,y1,x2,y2\n"
+                  b"300,1,504,501,544,541\n301,1,506,501,546,541\n"
+                  b"1600,2,90,90,120,120\n")
+EVENTS_CSV_1B = b"frame_number,track_id,nest,action\n301,1,4,Exit\n1600,2,4,Exit\n"
+
+
+class ChunkedTrackNumbersTest(TestCase):
+    """A chunked clip's tracks are numbered 1, 2, 3 … across the clip, with a
+    chunk column, not chunk i × 1,000,000 + n (memory/90)."""
+
+    def test_tracks_continue_across_chunks_and_events_follow(self):
+        user = User.objects.create_user("ed", password="x")
+        video = Video.objects.create(user=user, title="v", storage_key="k", file_size_bytes=0)
+        job = Job.objects.create(user=user, video=video, modal_job_id="mid9")
+        result = {"total_events": 0, "unique_tracks": 2, "execution_seconds": 1,
+                  "summary_stats": {"video_fps": 25.0}}
+        chunks = [
+            {"i": 0, "start_frame": 0, "result": {**result, "events_csv_path": "",
+                                                  "tracking_csv_path": "u/c0/t.csv"}},
+            {"i": 1, "start_frame": 300, "result": {**result, "events_csv_path": "u/c1/e.csv",
+                                                    "tracking_csv_path": "u/c1/t.csv"}},
+        ]
+        fake = _FakeS3({"u/c0/t.csv": TRACKING_CSV_0, "u/c1/t.csv": TRACKING_CSV_1,
+                        "u/c1/e.csv": EVENTS_CSV_1B})
+        with mock.patch("config.storage.get_s3_client", return_value=fake):
+            merged = views._merge_chunk_results(job, chunks)
+
+        import csv as _csv
+        tracking = list(_csv.DictReader(io.StringIO(
+            fake.uploaded[f"{user.pk}/mid9/tracking.csv"].decode())))
+        by_track = {}
+        for r in tracking:
+            by_track.setdefault(r["track_id"], set()).add(r["chunk"])
+        # Chunk 1's tracks 1 and 2; track 2 crossed the seam and stays track 2
+        # in chunk 1; chunk 2's own track 2 carries on as track 3.
+        self.assertEqual(by_track, {"1": {"1"}, "2": {"1"}, "3": {"2"}})
+        self.assertEqual(merged["unique_tracks"], 3)
+        events = fake.uploaded[f"{user.pk}/mid9/events.csv"].decode().strip().splitlines()
+        self.assertEqual([line.split(",")[1] for line in events[1:]], ["2", "3"])

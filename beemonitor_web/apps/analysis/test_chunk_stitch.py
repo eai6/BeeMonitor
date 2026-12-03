@@ -95,3 +95,48 @@ class StitchTests(SimpleTestCase):
 
     def test_distinct_count_of_nothing_is_zero(self):
         self.assertEqual(chunk_stitch.distinct_track_count([]), 0)
+
+
+class RenumberTests(SimpleTestCase):
+    """memory/90: tracks numbered 1, 2, 3 … across the chunks, with a chunk."""
+
+    def test_numbers_run_on_across_chunks(self):
+        rows = [row("2", 10, 0, 0, 1, 1), row("1", 11, 0, 0, 1, 1),
+                row("1000003", 400, 0, 0, 1, 1), row("2000001", 900, 0, 0, 1, 1)]
+
+        mapping = chunk_stitch.renumber(rows)
+
+        self.assertEqual([(r["track_id"], r["chunk"]) for r in rows],
+                         [("2", "1"), ("1", "1"), ("3", "2"), ("4", "3")])
+        self.assertEqual(mapping["1000003"], "3")
+
+    def test_a_joined_track_keeps_its_first_chunk_and_maps_both_ids(self):
+        rows = [row("1", 299, 100, 100, 140, 140), row("1000001", 300, 101, 100, 141, 140),
+                row("1000002", 310, 800, 800, 840, 840)]
+        renames = {}
+        chunk_stitch.stitch(rows, [300], renames)
+
+        mapping = chunk_stitch.renumber(rows, renames)
+
+        self.assertEqual([(r["track_id"], r["chunk"]) for r in rows],
+                         [("1", "1"), ("1", "1"), ("2", "2")])
+        self.assertEqual(mapping["1000001"], "1")
+
+
+class ChunkColumnTests(SimpleTestCase):
+    """The Tracks and Tracking tables say which chunk a track came from, also
+    for a clip merged with the old i × 1,000,000 + n ids (memory/90)."""
+
+    def test_exports_carry_the_chunk(self):
+        from apps.pipelines import tracks
+
+        rows = [{"frame": "1", "track_id": "5", "detected": "1", "chunk": "2"},
+                {"frame": "2", "track_id": "1000009", "detected": "1"},
+                {"frame": "3", "track_id": "7", "detected": "1"}]
+
+        out = tracks.tracking_export(rows, {}, 25.0)
+        per_track = {r["track_id"]: r["chunk"] for r in tracks.track_rows(rows, {}, 25.0)}
+
+        self.assertEqual([r["chunk"] for r in out], [2, 2, 1])
+        self.assertEqual(per_track, {5: 2, 1000009: 2, 7: 1})
+        self.assertEqual(tracks.TRACK_FIELDS[:2], ["track_id", "chunk"])
