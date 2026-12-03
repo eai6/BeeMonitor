@@ -277,3 +277,44 @@ class InteractionsOnlyPipelineTests(_Clip):
         from apps.pipelines import period
 
         self.assertIn(self.video.pk, period.batch_runs(self.batch))
+
+
+class InteractionsAddedLaterTests(_Clip):
+    """A batch run with Events only, then Interactions added to its pipeline:
+    Update this batch gives the clips the new step, counted from their tracks."""
+
+    def setUp(self):
+        super().setUp()
+        events = {"id": "e", "block_type": "analyze.events", "config": {},
+                  "inputs": {"tracks": "m", "rois": "r"}}
+        mot = {"id": "m", "block_type": "track.mot", "config": {"tracker": "bytetrack"},
+               "inputs": {"video": "v"}}
+        self.run.steps = self.run.steps[:2] + [mot, events]
+        self.run.context = {k: v for k, v in self.run.context.items() if k != "a"}
+        self.run.save()
+        recount_run(self.run)
+        self.run.refresh_from_db()
+        pipeline = self.run.pipeline
+        pipeline.steps = self.run.steps[:3] + [events, {
+            "id": "a", "block_type": "analyze.interactions", "config": {},
+            "inputs": {"tracks": "m", "rois": "r"}}]
+        pipeline.save()
+
+    def test_update_this_batch_adds_the_step(self):
+        from apps.pipelines import executors, regroup
+
+        self.assertEqual(executors.measured_kinds(self.job), {"events"})
+        self.assertEqual(regroup.apply_pipeline(self.batch, self.owner)["recounted"], 1)
+        self.run.refresh_from_db()
+        self.assertEqual([s["id"] for s in self.run.steps], ["v", "r", "m", "e", "a"])
+        job = Job.objects.get(pk=self.job.pk)
+        self.assertEqual(executors.measured_kinds(job), {"events", "interactions"})
+        self.assertEqual(len(interaction_review.interaction_rows(self.run)), 1)
+
+    def test_not_when_its_inputs_are_missing(self):
+        from apps.pipelines import regroup
+
+        pipeline = self.run.pipeline
+        pipeline.steps[-1]["inputs"] = {"tracks": "species", "rois": "r"}
+        steps, _grouped = regroup.applied_steps(self.run.steps, pipeline)
+        self.assertNotIn("a", [s["id"] for s in steps])

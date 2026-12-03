@@ -117,6 +117,8 @@ def set_group(run, user, scope, track, group) -> dict:
 APPLY_NOW = 8
 ANALYZERS = ("analyze.events", "analyze.interactions", "analyze.detection_count",
              "analyze.foraging_trips", "analyze.visitation", "analyze.interaction")
+# Analyzers a run picks up when the pipeline gains them after it ran.
+GAINED = ("analyze.events", "analyze.interactions")
 
 
 def pipeline_group_step(pipeline):
@@ -158,6 +160,16 @@ def applied_steps(run_steps, pipeline):
     have = {s.get("id") for s in steps}
     for src_step in (pipeline.steps or []) if pipeline else []:
         if src_step.get("block_type") != "reference.layout" or src_step.get("id") in have:
+            continue
+        if all(v in have for v in (src_step.get("inputs") or {}).values()):
+            steps.append({k: v for k, v in src_step.items() if k in ("id", "block_type", "config", "inputs")})
+            have.add(src_step.get("id"))
+            changed = True
+    # So does an Events or Interactions step the pipeline gained after the run
+    # (e.g. Interactions added to an events pipeline): both are counted from
+    # the saved tracks. Only when everything it reads is in the run.
+    for src_step in (pipeline.steps or []) if pipeline else []:
+        if src_step.get("block_type") not in GAINED or src_step.get("id") in have:
             continue
         if all(v in have for v in (src_step.get("inputs") or {}).values()):
             steps.append({k: v for k, v in src_step.items() if k in ("id", "block_type", "config", "inputs")})
