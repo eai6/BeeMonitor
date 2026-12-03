@@ -266,6 +266,25 @@ class SharedClipPageTests(_SharedBatch):
                         "Render video", "GPU time", "/analysis/", "/videos/", "Logout"):
             self.assertNotIn(private, html)
 
+    def test_its_scripts_are_loaded(self):
+        """The signed-in base loads Alpine and the share base didn't, so every
+        Show / Hide table on a shared clip page was stuck open. Read from the
+        templates, not a page, so it holds whatever a clip has in it."""
+        from django.template.loader import get_template
+
+        def source(name):
+            return get_template(name).template.source
+
+        shared = ["analysis/results.html", "analysis/_track_overlay.html",
+                  "pipelines/batch_public.html", "pipelines/_clip_rows.html",
+                  "pipelines/_batch_outcome.html", "pipelines/_clip_filter.html"]
+        used = "".join(source(n) for n in shared)
+        base = source("public/base.html")
+        if "x-data" in used or "x-show" in used:
+            self.assertIn("alpinejs", base)
+        if "hx-get" in used or "hx-post" in used:
+            self.assertIn("htmx", base)
+
     def test_only_this_batchs_clips(self):
         self.assertEqual(self.page(self.other_job).status_code, 404)
         self.assertEqual(self._public(self.share, "public_clip_csv", self.other_job.pk,
