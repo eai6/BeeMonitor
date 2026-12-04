@@ -39,16 +39,24 @@ _SHARED_PROCESSOR = None
 _SHARED_DEVICE = None
 
 
+def _outline(rest):
+    """A detection's metadata from what ``_found`` gave after its score."""
+    return {"points": rest[0]} if rest and rest[0] else None
+
+
 class Sam3Detector(BaseDetector):
     def __init__(self, prompt: str = "bee", conf_threshold: float = 0.4,
                  iou_threshold: float = 0.5, max_detections: int = 100,
-                 device: str | None = None):
+                 device: str | None = None, outlines: bool = False):
         # One or more comma-separated prompts ("bee, wasp"). Each is grounded
         # separately and the union is deduped class-agnostically.
         self.prompts = [p.strip() for p in (prompt or "bee").split(",") if p.strip()] or ["bee"]
         self.conf_threshold = conf_threshold
         self.iou_threshold = iou_threshold
         self.max_detections = max_detections
+        # Keep each detection's mask as a polygon, ``metadata["points"]``
+        # (memory/93): for labels, not tracking, which only needs boxes.
+        self.outlines = outlines
         self._device = device
         self._model = None
         self._processor = None
@@ -107,15 +115,29 @@ class Sam3Detector(BaseDetector):
             outputs, threshold=self.conf_threshold, mask_threshold=0.5,
             target_sizes=proc.get("original_sizes").tolist(),
         )[0]
+        return self._found(post)
+
+    def _found(self, post):
+        """One image's post-processed SAM 3 output → ``[(x1, y1, x2, y2,
+        score, points)]``; ``points`` the mask's outline with ``outlines``, else
+        None."""
         boxes, scores = post.get("boxes"), post.get("scores")
+        masks = post.get("masks") if self.outlines else None
         out = []
         if boxes is not None:
             box_list = boxes.tolist() if hasattr(boxes, "tolist") else list(boxes)
             score_list = (scores.tolist() if scores is not None and hasattr(scores, "tolist")
                           else [1.0] * len(box_list))
-            for b, s in list(zip(box_list, score_list))[:self.max_detections]:
+            for k, (b, s) in enumerate(list(zip(box_list, score_list))[:self.max_detections]):
                 x1, y1, x2, y2 = [float(v) for v in b]
-                out.append((x1, y1, x2, y2, float(s) if s is not None else 1.0))
+                points = None
+                if masks is not None and k < len(masks):
+                    from .outline import mask_to_polygon
+                    try:
+                        points = mask_to_polygon(masks[k])
+                    except Exception:  # an outline must never cost the box
+                        logger.exception("SAM 3 mask outline failed")
+                out.append((x1, y1, x2, y2, float(s) if s is not None else 1.0, points))
         return out
 
     def _segment_batch(self, pil_images, prompt: str):
@@ -130,19 +152,7 @@ class Sam3Detector(BaseDetector):
             outputs, threshold=self.conf_threshold, mask_threshold=0.5,
             target_sizes=proc.get("original_sizes").tolist(),
         )
-        out = []
-        for post in posts:
-            boxes, scores = post.get("boxes"), post.get("scores")
-            found = []
-            if boxes is not None:
-                box_list = boxes.tolist() if hasattr(boxes, "tolist") else list(boxes)
-                score_list = (scores.tolist() if scores is not None and hasattr(scores, "tolist")
-                              else [1.0] * len(box_list))
-                for b, s in list(zip(box_list, score_list))[:self.max_detections]:
-                    x1, y1, x2, y2 = [float(v) for v in b]
-                    found.append((x1, y1, x2, y2, float(s) if s is not None else 1.0))
-            out.append(found)
-        return out
+        return [self._found(post) for post in posts]
 
     def detect_many(self, frames: List[np.ndarray], batch_size: int = 8) -> List[List[Detection]]:
         """``detect`` for many frames, ``batch_size`` per forward pass.
@@ -174,11 +184,12 @@ class Sam3Detector(BaseDetector):
                     if results is None:
                         results = [self._segment(im, prompt) for im in chunk]
                     for j, boxes in enumerate(results):
-                        for x1, y1, x2, y2, score in boxes:
+                        for x1, y1, x2, y2, score, *rest in boxes:
                             found[i + j].append(Detection(
                                 bbox=(x1, y1, x2, y2),
                                 centroid=((x1 + x2) / 2.0, (y1 + y2) / 2.0),
-                                confidence=score, label=prompt, source="sam3"))
+                                confidence=score, label=prompt, source="sam3",
+                                metadata=_outline(rest)))
         return [self.nms(dets, self.iou_threshold) for dets in found]
 
     # ── BaseDetector API ─────────────────────────────────────────────────────
@@ -196,13 +207,14 @@ class Sam3Detector(BaseDetector):
         # reads as "the GPU was idle" on the very detector where it is busiest.
         with PROFILER.stage("inference"):
             for prompt in self.prompts:
-                for x1, y1, x2, y2, score in self._segment(pil, prompt):
+                for x1, y1, x2, y2, score, *rest in self._segment(pil, prompt):
                     dets.append(Detection(
                         bbox=(x1, y1, x2, y2),
                         centroid=((x1 + x2) / 2.0, (y1 + y2) / 2.0),
                         confidence=score,
                         label=prompt,       # → tracking CSV taxon
                         source="sam3",
+                        metadata=_outline(rest),
                     ))
         # Dedupe overlapping boxes from the per-prompt passes.
         return self.nms(dets, self.iou_threshold)

@@ -452,6 +452,15 @@ def _detect_photo(payload, pipeline) -> dict:
                       "detections": detections, "species_status": species_status}}
 
 
+def _with_points(box, det):
+    """``box`` with the detection's outline, ``points`` ([[x, y], ...] pixels),
+    when it has one (memory/93): the editor shows it as a polygon."""
+    points = (det.metadata or {}).get("points") if getattr(det, "metadata", None) else None
+    if points:
+        box["points"] = points
+    return box
+
+
 def _frame_detector(payload, pipeline, classes, class_index, conf):
     """``detect(frame) -> [{x, y, w, h, class, class_id, confidence}]`` for one
     BGR frame: SAM 3 prompted with ``classes`` or YOLO (a custom model when the
@@ -473,6 +482,7 @@ def _frame_detector(payload, pipeline, classes, class_index, conf):
             conf_threshold=conf,
             iou_threshold=nms_iou if nms_iou > 0 else 0.0,
             max_detections=int(payload.get("max_detections", 100)),
+            outlines=True,   # each label keeps SAM 3's mask as a polygon (memory/93)
         )
 
         def _detect(frame):
@@ -482,14 +492,14 @@ def _frame_detector(payload, pipeline, classes, class_index, conf):
                 if name not in class_index:
                     continue
                 x1, y1, x2, y2 = det.bbox
-                out.append({
+                out.append(_with_points({
                     "x": round(x1), "y": round(y1),
                     "w": round(x2 - x1), "h": round(y2 - y1),
                     "class": classes[class_index[name]],
                     "class_id": class_index[name],
                     "confidence": round(float(det.confidence), 3)
                     if det.confidence is not None else None,
-                })
+                }, det))
             return out
     else:
         # Custom (fine-tuned) detector when requested; else the built-in bee model.
@@ -652,7 +662,7 @@ def _sample_label_batch(payload, pipeline) -> dict:
     from beemonitor.detection.sam3_detector import Sam3Detector
 
     detector = Sam3Detector(prompt=",".join(classes), conf_threshold=conf,
-                            iou_threshold=0.5, max_detections=50)
+                            iou_threshold=0.5, max_detections=50, outlines=True)
 
     def detect_fn(frames):
         with gpu_lock:                       # one model on one GPU
@@ -665,10 +675,10 @@ def _sample_label_batch(payload, pipeline) -> dict:
                 if not name:
                     continue
                 x1, y1, x2, y2 = d.bbox
-                boxes.append({"x": round(x1), "y": round(y1), "w": round(x2 - x1),
-                              "h": round(y2 - y1), "class": name,
-                              "confidence": round(float(d.confidence), 3)
-                              if d.confidence is not None else None})
+                boxes.append(_with_points({"x": round(x1), "y": round(y1), "w": round(x2 - x1),
+                                           "h": round(y2 - y1), "class": name,
+                                           "confidence": round(float(d.confidence), 3)
+                                           if d.confidence is not None else None}, d))
             out.append(boxes)
         return out
 

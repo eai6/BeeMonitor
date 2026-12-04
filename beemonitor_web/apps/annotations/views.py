@@ -1385,6 +1385,11 @@ class SaveAnnotationView(LoginRequiredMixin, View):
         video_id = data.get("video_id")
         frame_number = data.get("frame_number")
         boxes = data.get("boxes", [])
+        if not isinstance(boxes, list):
+            return JsonResponse({"error": "boxes must be a list"}, status=400)
+        # A polygon keeps its outline with its box as the bounds (memory/93).
+        from .shapes import clean_label
+        boxes = [clean_label(b) for b in boxes]
 
         if video_id is None or frame_number is None:
             return JsonResponse({"error": "video_id and frame_number are required"}, status=400)

@@ -259,6 +259,8 @@ class Annotation(models.Model):
     frame_number = models.IntegerField()
     image_width = models.IntegerField(default=1280)
     image_height = models.IntegerField(default=720)
+    # A polygon label adds "points": [[x, y], ...]; x/y/w/h are then its
+    # bounds (memory/93, annotations/shapes.py).
     boxes = models.JSONField(
         default=list,
         help_text='List of {"x": float, "y": float, "w": float, "h": float, "class": str, "class_id": int}',
