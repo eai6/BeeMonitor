@@ -118,6 +118,16 @@ def batch_runs(batch_id, light=False):
     return out
 
 
+def at_place(qs, device=None, site=None):
+    """``qs`` narrowed to a place: a unit, else a site, else (neither) the
+    clips tied to no unit and no site, a batch's "No unit or site"."""
+    if device is not None:
+        return qs.filter(device=device)
+    if site is not None:
+        return qs.filter(site=site)
+    return qs.filter(device=None, site=None)
+
+
 def gather(user, device=None, site=None, start=None, end=None, prefer=None):
     """Every reviewable clip of a device or site in [start, end).
 
@@ -135,8 +145,10 @@ def gather(user, device=None, site=None, start=None, end=None, prefer=None):
     if end - start > timedelta(days=MAX_DAYS):
         end = start + timedelta(days=MAX_DAYS)
         notes.append(f"A period is at most {MAX_DAYS} days; showing the first {MAX_DAYS}.")
-    qs = Video.objects.select_related("device", "site")
-    qs = qs.filter(device=device) if device is not None else qs.filter(site=site)
+    qs = at_place(Video.objects.select_related("device", "site"), device, site)
+    if device is None and site is None:
+        # No place is only a batch's: never every unplaced clip the user has.
+        qs = qs.filter(pk__in=list(prefer or {}))
     # recorded_at is a UTC instant (or a file name's wall-clock stored as UTC):
     # a day either side covers every time zone; the exact cut is in local time.
     candidates = list(qs.filter(recorded_at__gte=start - timedelta(days=1),
@@ -175,20 +187,70 @@ def gather(user, device=None, site=None, start=None, end=None, prefer=None):
     return {"clips": clips, "skipped": skipped, "notes": notes, "start": start, "end": end}
 
 
-def gather_batch(user, batch_id, device=None, site=None, day=None):
+def tube_label(reference):
+    """``Tube 7`` for a numbered reference, else its name."""
+    name = str(reference or "").removeprefix("reference_")
+    return f"Tube {name}" if name.isdigit() else name
+
+
+def _tube_order(reference):
+    name = str(reference).removeprefix("reference_")
+    return (0, int(name), "") if name.isdigit() else (1, 0, name)
+
+
+def tube_season(placed, chosen):
+    """One tube's season from the runs' slim event rows (memory/91), never a
+    clip read whole: ``({reference: events}, {(video pk, reference): [event
+    keys]}, {run pk: {called event keys}}, {(video pk, reference): added})``.
+    ``placed`` is ``[(start, video)]``, ``chosen`` ``batch_runs``'s."""
+    from .aggregate import analyzer_outputs
+    from .models import AddedEvent, EventReview
+    from .primitives import normalize_event
+    from .review import event_key
+
+    totals, keys = {}, {}
+    for _s, v in placed:
+        run = chosen[v.pk][1]
+        for row in (r for k, o in analyzer_outputs(run) if k == "events" for r in (o.get("rows") or [])):
+            e = normalize_event(row)
+            ref = str(e.get("reference") or "")
+            if not ref or e.get("action") not in ("exit", "enter", "stay"):
+                continue
+            totals[ref] = totals.get(ref, 0) + 1
+            keys.setdefault((v.pk, ref), []).append(event_key(e))
+    runs = {chosen[v.pk][1].pk: v.pk for _s, v in placed}
+    called = {}
+    for run_pk, key in EventReview.objects.filter(run_id__in=list(runs)).values_list("run_id", "event_key"):
+        called.setdefault(run_pk, set()).add(key)
+    added = {}
+    for run_pk, ref in AddedEvent.objects.filter(run_id__in=list(runs)).values_list("run_id", "reference"):
+        k = (runs[run_pk], str(ref or ""))
+        added[k] = added.get(k, 0) + 1
+        totals[str(ref or "")] = totals.get(str(ref or ""), 0) + 1
+    totals.pop("", None)
+    return totals, keys, called, added
+
+
+def gather_batch(user, batch_id, device=None, site=None, day=None, tube=None):
     """One day of one unit or site in a batch, as ``gather``: the day asked
     for (a ``date``), else the first with a clip not marked reviewed, else the
     first. A whole place at once (thousands of clips) ran the web out of
     memory (memory/84); a day is tens. Trips don't cross midnight. Also
     ``days``: ``[{date, clips, reviewed}]`` for the place, and ``day``. Light:
-    read the clips whole a few at a time, with ``whole_clips``."""
+    read the clips whole a few at a time, with ``whole_clips``.
+
+    ``tubes``: ``[{reference, label, events}]``, the place's tubes over the
+    season. With ``tube`` (a reference), one tube over the season (memory/91):
+    ``season`` is every day of the place with ``events`` and ``called`` at
+    it, ``days`` only those with any, the day opens on the first with one
+    not called, and the day's clips are those with an event at the tube."""
     from apps.videos.models import Video
 
     from .review import can_review, reviewed_runs
 
     chosen = batch_runs(batch_id, light=True)
     qs = Video.objects.select_related("device", "site").filter(pk__in=list(chosen))
-    videos = list(qs.filter(device=device) if device is not None else qs.filter(site=site))
+    videos = list(at_place(qs, device, site))
     visible = visible_video_ids(user, [v.pk for v in videos])
     placed, skipped = [], []
     for v in videos:
@@ -200,6 +262,22 @@ def gather_batch(user, batch_id, device=None, site=None, day=None):
         else:
             placed.append((s, v))
     placed.sort(key=lambda p: (p[0], p[1].pk))
+    totals, keys, called, added = tube_season(placed, chosen)
+    tubes = [{"reference": ref, "label": tube_label(ref), "events": n}
+             for ref, n in sorted(totals.items(), key=lambda kv: _tube_order(kv[0]))]
+    tube = str(tube) if tube and tube in totals else None
+    season = None
+    if tube:
+        # Only the tube's clips, before anything reads clips' reviews.
+        season = {}
+        for s, v in placed:
+            d = season.setdefault(s.date(), {"date": s.date(), "events": 0, "called": 0})
+            ks = keys.get((v.pk, tube), [])
+            n_added = added.get((v.pk, tube), 0)
+            d["events"] += len(ks) + n_added
+            d["called"] += sum(k in called.get(chosen[v.pk][1].pk, ()) for k in ks) + n_added
+        season = list(season.values())
+        placed = [(s, v) for s, v in placed if keys.get((v.pk, tube)) or added.get((v.pk, tube))]
     done = reviewed_runs([chosen[v.pk][1] for _s, v in placed])
     days = {}
     for s, v in placed:
@@ -207,7 +285,14 @@ def gather_batch(user, batch_id, device=None, site=None, day=None):
         d["clips"] += 1
         d["reviewed"] += chosen[v.pk][1].pk in done
     days = list(days.values())
-    if day not in {d["date"] for d in days}:
+    if tube:
+        at = {d["date"]: d for d in season}
+        for d in days:
+            d["events"], d["called"] = at[d["date"]]["events"], at[d["date"]]["called"]
+        if day not in at or not at[day]["events"]:
+            day = next((d["date"] for d in days if d["called"] < d["events"]),
+                       days[0]["date"] if days else None)
+    elif day not in {d["date"] for d in days}:
         day = next((d["date"] for d in days if d["reviewed"] < d["clips"]),
                    days[0]["date"] if days else None)
     placed = [(s, v) for s, v in placed if s.date() == day]
@@ -222,7 +307,8 @@ def gather_batch(user, batch_id, device=None, site=None, day=None):
                       "reviewed": run.pk in done})
     end = placed[-1][0] + timedelta(hours=1) if placed else start
     return {"clips": clips, "skipped": skipped, "notes": [], "start": start, "end": end,
-            "light": True, "days": days, "day": day}
+            "light": True, "days": days, "day": day, "tubes": tubes, "tube": tube,
+            "season": season}
 
 
 def whole_clips(data, chunk=25):

@@ -1456,7 +1456,8 @@ def _period_reviews(rows, batch_id):
     A period is one unit or one site. A batch whose clips are all from one
     gets one link; a batch that mixes them (clips added later from another
     place, or some tied to the unit and some only to a site) gets one per
-    place rather than none. A clip's place is its unit, else its site."""
+    place rather than none. A clip's place is its unit, else its site, else
+    "No unit or site": a batch of unplaced clips still gets a review."""
     videos = [r["video"] for r in rows if r.get("video")]
     base = reverse("analysis:period_review") + f"?batch={batch_id}"
     devices = {v.device_id for v in videos}
@@ -1472,7 +1473,7 @@ def _period_reviews(rows, batch_id):
         elif v.site_id:
             key, label, arg = ("s", v.site_id), v.site.name, f"&site_id={v.site_id}"
         else:
-            continue
+            key, label, arg = ("n", None), "No unit or site", "&unplaced=1"
         place = places.setdefault(key, {"label": label, "url": base + arg, "clips": 0})
         place["clips"] += 1
     return sorted(places.values(), key=lambda p: -p["clips"])

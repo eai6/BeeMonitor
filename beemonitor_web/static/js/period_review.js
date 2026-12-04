@@ -73,7 +73,7 @@
     }
     if (typeof mode !== 'undefined' && mode === 'events') {
       var evs = shownEvents(), evDone = evs.filter(function (x) { return eventCall(x.e); }).length;
-      el.textContent = evs.length + ' events · ' + evDone + ' reviewed · ' + (evs.length - evDone) + ' to go';
+      el.textContent = (P.tube ? P.tube_label + ' · ' : '') + evs.length + ' events · ' + evDone + ' reviewed · ' + (evs.length - evDone) + ' to go';
       return;
     }
     var shown = shownTrips(), tripsDone = shown.filter(tripCall).length;
@@ -313,7 +313,7 @@
     $('[data-pr-trip-to]').max = trip.list.length;
     $('[data-pr-trip-back]').disabled = i === 0;
     $('[data-pr-trip-next]').disabled = i + 1 >= trip.list.length;
-    $('[data-pr-trip-open]').disabled = nextOpen() < 0;
+    $('[data-pr-trip-open]').disabled = nextOpen() < 0 && !(P.tube && P.next_day_url);
     paintType(t);
     showSide('A', t.exit, a, 'EXIT');
     showSide('B', t.entry, b, 'ENTER');
@@ -504,6 +504,8 @@
     $('[data-pr-trip-open]').addEventListener('click', function () {
       var i = nextOpen();
       if (i >= 0) tripGo(i);
+      // One tube over the season (memory/91): on to its next day.
+      else if (P.tube && P.next_day_url) window.location.href = P.next_day_url;
     });
     $('[data-pr-trip-jump]').addEventListener('submit', function (ev) {
       ev.preventDefault();
@@ -606,7 +608,7 @@
       (e.called_by ? ' (' + e.called_by + ')' : '') + '. Vote again to change it.' : '';
     $('[data-pr-event-back]').disabled = i === 0;
     $('[data-pr-event-next]').disabled = i + 1 >= evr.list.length;
-    $('[data-pr-event-open]').disabled = nextOpenEvent() < 0;
+    $('[data-pr-event-open]').disabled = nextOpenEvent() < 0 && !P.next_open_url;
     paintClip(x.c);
     if (still) {
       var from = Math.max(0, Math.round((e.t - c.offset - PAD) * c.fps));
@@ -635,6 +637,9 @@
       paintProgress();
       if (evr.i + 1 < evr.list.length) eventGo(evr.i + 1);
       else eventGo(evr.i, true);
+      if (P.next_open_url && !evr.list.some(function (y) { return !eventCall(y.e); })) {
+        $('[data-pr-event-now]').textContent = 'Every ' + P.tube_label + ' event on this day is reviewed. Next unreviewed (U) goes on to the next day with one left.';
+      }
     }).catch(function (err) { status.textContent = String(err.message || err); });
   }
   function startEvents() {
@@ -659,6 +664,8 @@
     $('[data-pr-event-open]').addEventListener('click', function () {
       var i = nextOpenEvent();
       if (i >= 0) eventGo(i);
+      // One tube over the season (memory/91): on to the next day with one open.
+      else if (P.next_open_url) window.location.href = P.next_open_url;
     });
     $('[data-pr-clip-done]').addEventListener('click', function () {
       var c = P.clips[cur];
@@ -1015,17 +1022,26 @@
     var saved = localStorage.getItem('pr-mode');
     mode = saved === 'trips' || saved === 'interactions' ? saved : 'events';
   } catch (e) {}
+  // Interactions name no tube: a tube's review has none (memory/91).
+  if (P.tube && mode === 'interactions') mode = 'events';
   function paintModes() {
     var counts = {events: allEvents().length, trips: P.trips.length, interactions: allInteractions().length};
     $$('[data-pr-mode]').forEach(function (b) {
       var name = b.getAttribute('data-pr-mode');
       paintButton(b, name === mode);
       $('[data-pr-mode-n]', b).textContent = counts[name];
+      if (P.tube && name === 'interactions') {
+        b.disabled = true;
+        b.title = "Interactions aren't tied to a tube. Pick All tubes to review them.";
+        b.classList.add('text-gray-400');
+        $('[data-pr-mode-n]', b).textContent = '—';
+      }
     });
     $$('[data-pr-trips-only]').forEach(function (el) { el.hidden = mode !== 'trips'; });
     $$('[data-pr-events-only]').forEach(function (el) { el.hidden = mode !== 'events'; });
   }
   function setMode(name) {
+    if (P.tube && name === 'interactions') return;
     mode = name;
     try { localStorage.setItem('pr-mode', name); } catch (e) {}
     paintModes();
@@ -1056,7 +1072,7 @@
     b.addEventListener('click', function () { setMode(b.getAttribute('data-pr-mode')); });
   });
 
-  ['[data-pr-place]', '[data-pr-day]'].forEach(function (sel) {
+  ['[data-pr-place]', '[data-pr-day]', '[data-pr-tube]'].forEach(function (sel) {
     if ($(sel)) $(sel).addEventListener('change', function () { window.location.href = this.value; });
   });
   paintActions();

@@ -19,14 +19,23 @@ and nowhere else. Logic: pipelines/period.py.
       </select>
     </label>
     {% endif %}
+    {% if tubes %}
+    {% comment %}One tube over the season (memory/91): its events and trips only, day by day.{% endcomment %}
+    <label class="flex items-center gap-1.5 text-xs">Tube
+      <select data-pr-tube class="h-10 border border-gray-300 rounded-md px-2 text-sm">
+        <option value="{{ all_tubes_url }}" {% if not tube %}selected{% endif %}>All tubes</option>
+        {% for t in tubes %}<option value="{{ t.url }}" {% if t.on %}selected{% endif %}>{{ t.label }} ({{ t.events }} event{{ t.events|pluralize }})</option>{% endfor %}
+      </select>
+    </label>
+    {% endif %}
     {% if days %}
     {% comment %}One day at a time (memory/84): a whole place at once ran the web out of memory.{% endcomment %}
     <span class="flex items-center gap-1.5 text-xs" role="group" aria-label="Day">
-      {% if previous_day %}<a href="{{ previous_day.url }}" class="h-10 px-3 inline-flex items-center rounded-md border border-gray-300 bg-white hover:bg-gray-50" title="The day before">◀</a>{% endif %}
+      {% if previous_day %}<a href="{{ previous_day.url }}" class="h-10 px-3 inline-flex items-center rounded-md border border-gray-300 bg-white hover:bg-gray-50" title="{% if tube %}The day before with events at {{ tube_label }}{% else %}The day before{% endif %}" aria-label="Previous day">◀</a>{% endif %}
       <select data-pr-day class="h-10 border border-gray-300 rounded-md px-2 text-sm" aria-label="Day">
-        {% for d in days %}<option value="{{ d.url }}" {% if d.on %}selected{% endif %}>{{ d.date|date:"D j M Y" }} · {{ d.clips }} clip{{ d.clips|pluralize }}{% if d.reviewed %} · {{ d.reviewed }} reviewed{% endif %}</option>{% endfor %}
+        {% for d in days %}<option value="{{ d.url }}" {% if d.on %}selected{% endif %}>{{ d.date|date:"D j M Y" }} · {% if tube %}{{ d.events }} event{{ d.events|pluralize }} at {{ tube_label }}{% if d.called %} · {{ d.called }} reviewed{% endif %}{% else %}{{ d.clips }} clip{{ d.clips|pluralize }}{% if d.reviewed %} · {{ d.reviewed }} reviewed{% endif %}{% endif %}</option>{% endfor %}
       </select>
-      {% if next_day %}<a href="{{ next_day.url }}" class="h-10 px-3 inline-flex items-center rounded-md border border-gray-300 bg-white hover:bg-gray-50" title="The next day">▶</a>{% endif %}
+      {% if next_day %}<a href="{{ next_day.url }}" class="h-10 px-3 inline-flex items-center rounded-md border border-gray-300 bg-white hover:bg-gray-50" title="{% if tube %}The next day with events at {{ tube_label }}{% else %}The next day{% endif %}" aria-label="Next day">▶</a>{% endif %}
     </span>
     {% endif %}
     <span class="flex rounded-md border border-gray-300 overflow-hidden" role="group" aria-label="What to review">
@@ -51,6 +60,34 @@ and nowhere else. Logic: pipelines/period.py.
       <button type="button" data-pr-action="stay" class="h-10 px-3 bg-white border-l border-gray-300">Stays</button>
     </span>
   </div>
+
+  {% if season %}
+  {% comment %}The tube's season (memory/91): a bar per day of the place, the reviewed share dark; a bar goes to its day.{% endcomment %}
+  <div class="bg-white border border-gray-200 rounded-lg px-4 py-3 flex flex-col gap-2 text-[13px] text-gray-700">
+    <div class="flex flex-wrap items-baseline justify-between gap-2">
+      <span class="text-sm font-semibold text-gray-900">{{ tube_label }} over the season</span>
+      <span>{% if season.first %}{{ season.first|date:"j M" }} – {{ season.last|date:"j M Y" }} · {% endif %}{{ season.events }} event{{ season.events|pluralize }} on {{ season.days }} day{{ season.days|pluralize }} · {{ season.called }} reviewed</span>
+    </div>
+    <div class="flex items-end gap-[3px] border-b border-gray-300 overflow-x-auto" style="height: 88px" role="group" aria-label="Events at {{ tube_label }} per day">
+      {% for b in season.bars %}
+      {% if b.url %}
+      <a href="{{ b.url }}" class="shrink-0 flex items-end overflow-hidden rounded-t-sm bg-amber-300 hover:bg-amber-400 {% if b.on %}ring-2 ring-gray-900 ring-offset-1{% endif %}" style="width: 10px; height: {{ b.height }}px"
+         title="{{ b.date|date:'D j M' }}: {{ b.events }} event{{ b.events|pluralize }}, {{ b.called }} reviewed" aria-label="{{ b.date|date:'D j M' }}: {{ b.events }} event{{ b.events|pluralize }}, {{ b.called }} reviewed"{% if b.on %} aria-current="date"{% endif %}>
+        <span class="block w-full bg-amber-800" style="height: {{ b.called_pct }}%"></span>
+      </a>
+      {% else %}
+      <span class="shrink-0 rounded-t-sm bg-gray-200" style="width: 10px; height: {{ b.height }}px" title="{{ b.date|date:'D j M' }}: nothing at {{ tube_label }}"></span>
+      {% endif %}
+      {% endfor %}
+    </div>
+    <div class="flex flex-wrap gap-4 text-xs text-gray-600">
+      <span class="flex items-center gap-1.5"><span class="w-3 h-3 rounded-sm bg-amber-800"></span>Reviewed</span>
+      <span class="flex items-center gap-1.5"><span class="w-3 h-3 rounded-sm bg-amber-300"></span>To review</span>
+      <span class="flex items-center gap-1.5"><span class="w-3 h-3 rounded-sm bg-gray-200"></span>Recorded, nothing at {{ tube_label }}</span>
+      <span>The day list and ◀ ▶ skip days with nothing at {{ tube_label }}.</span>
+    </div>
+  </div>
+  {% endif %}
 
   {% comment %}Player and review panel side by side, as on the clip page.{% endcomment %}
   <div class="flex flex-wrap gap-5 items-start">

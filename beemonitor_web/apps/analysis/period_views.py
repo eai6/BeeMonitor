@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import uuid
 from datetime import datetime, timedelta
+from urllib.parse import quote
 
 from django.contrib.auth.mixins import LoginRequiredMixin
 from django.http import Http404, JsonResponse
@@ -21,7 +22,7 @@ from .models import Job
 
 def _batch_places(videos, batch_id):
     """The units and sites of a batch's clips, most clips first: a clip's place
-    is its unit, else its site."""
+    is its unit, else its site, else "No unit or site" (``unplaced=1``)."""
     places = {}
     for v in videos:
         if v.device_id:
@@ -29,7 +30,7 @@ def _batch_places(videos, batch_id):
         elif v.site_id:
             key, label = f"site_id={v.site_id}", v.site.name
         else:
-            continue
+            key, label = "unplaced=1", "No unit or site"
         place = places.setdefault(key, {"label": label, "clips": 0, "device": v.device,
                                         "site": None if v.device_id else v.site,
                                         "url": f"?batch={batch_id}&{key}"})
@@ -41,7 +42,8 @@ def _place(request):
     """``(device, site, start, end, notes)`` from the request, or Http404.
 
     ``batch=<uuid>`` fills in what's missing: the batch's one device (or one
-    site) and its clips' time range."""
+    site) and its clips' time range. A batch's clips with no unit and no site
+    (``unplaced=1``, or the batch has no other) give neither: ``(None, None)``."""
     from apps.devices.models import Device
     from apps.pipelines.aggregate import batch_video_ids
     from apps.videos.models import Site, Video
@@ -61,7 +63,9 @@ def _place(request):
             raise Http404("No such batch.")
         devices = {v.device_id for v in videos}
         sites = {v.site_id for v in videos}
-        if len(devices) == 1 and None not in devices:
+        if g.get("unplaced"):
+            pass
+        elif len(devices) == 1 and None not in devices:
             device = videos[0].device
         elif len(sites) == 1 and None not in sites:
             site = videos[0].site
@@ -71,6 +75,8 @@ def _place(request):
             here = [v for v in videos if str(v.device_id) == g.get("device")
                     or str(v.site_id) == g.get("site_id")]
             videos = here or videos
+        elif g.get("unplaced"):
+            videos = [v for v in videos if not v.device_id and not v.site_id] or videos
         starts = [s for s in (period.local_start(v) for v in videos) if s]
         if starts and not start:
             start = min(starts).replace(minute=0, second=0, microsecond=0)
@@ -82,10 +88,10 @@ def _place(request):
         device = get_object_or_404(Device, pk=g["device"])
     elif g.get("site_id"):
         site = get_object_or_404(Site, pk=g["site_id"])
-    if device is None and site is None and g.get("batch"):
+    if device is None and site is None and g.get("batch") and not g.get("unplaced"):
         places = _batch_places(videos, g["batch"])
         device, site = places[0]["device"], places[0]["site"]
-    if device is None and site is None:
+    if device is None and site is None and not g.get("batch"):
         raise Http404("Pick a device or a site.")
     if start is None:
         start = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0)
@@ -103,7 +109,7 @@ def _gather(request):
         except ValueError:
             day = None
         data = period.gather_batch(request.user, request.GET["batch"], device=device, site=site,
-                                   day=day)
+                                   day=day, tube=request.GET.get("tube") or None)
     else:
         prefer = period.batch_runs(request.GET["batch"]) if request.GET.get("batch") else None
         data = period.gather(request.user, device=device, site=site, start=start, end=end,
@@ -115,6 +121,8 @@ def _gather(request):
             raise Http404("No such device.")
         if site is not None and site.user_id != request.user.pk:
             raise Http404("No such site.")
+        if device is None and site is None:
+            raise Http404("No such batch.")
     data.update(device=device, site=site)
     return data
 
@@ -169,20 +177,59 @@ def _metrics(batch_id, user):
             "can_share": sharing.owns_batch(user, batch_id)}
 
 
+# The season strip's tallest bar, in px.
+SEASON_BAR_PX = 80
+
+
+def _season(season, here, day):
+    """The season strip (memory/91): a bar per day of the place, its height
+    the tube's events that day, the called share shaded; days with events
+    link to themselves. Plus the season's totals."""
+    top = max((d["events"] for d in season), default=0) or 1
+    bars = []
+    for d in season:
+        n = d["events"]
+        bars.append({**d, "url": f"{here}&day={d['date'].isoformat()}" if n else "",
+                     "on": d["date"] == day,
+                     "height": max(3, round(SEASON_BAR_PX * n / top)) if n else 2,
+                     "called_pct": round(100 * d["called"] / n) if n else 0})
+    with_events = [d for d in season if d["events"]]
+    return {"bars": bars, "events": sum(d["events"] for d in season),
+            "called": sum(d["called"] for d in season), "days": len(with_events),
+            "first": with_events[0]["date"] if with_events else None,
+            "last": with_events[-1]["date"] if with_events else None}
+
+
+def _next_open(days, day):
+    """The URL of the next day after ``day`` with a tube event nobody has
+    called, round to the first; "" with none."""
+    at = next((i for i, d in enumerate(days) if d["date"] == day), -1)
+    for step in range(1, len(days)):
+        d = days[(at + step) % len(days)]
+        if d["called"] < d["events"]:
+            return d["url"]
+    return ""
+
+
 class PeriodReviewView(LoginRequiredMixin, View):
     def get(self, request):
         from apps.pipelines import review as event_review
         from apps.pipelines.retrack.run import tracks_version
 
         data = _gather(request)
+        tube = data.get("tube")
         clips_json, pairs, hops = [], [], {}
         for ci, c in period.whole_clips(data):
             evs = period.clip_events(c, request.user)
             hops[ci] = period.hops_of(c["run"])
+            added = period.added_events(c, event_review.added_rows(c["run"]))
+            if tube:
+                # One tube over the season (memory/91): its events and trips only.
+                evs = [e for e in evs if e["reference"] == tube]
+                added = [a for a in added if a["reference"] == tube]
             # The trips to review are those of the events people stand by: not
             # the rejected, and the added (memory/79).
             pairs += [(ci, e) for e in evs if e.get("mine") != "rejected"]
-            added = period.added_events(c, event_review.added_rows(c["run"]))
             pairs += [(ci, a) for a in added]
             job, run_q = c["job"], f"?run={c['run'].pk}"
             clips_json.append({
@@ -198,7 +245,8 @@ class PeriodReviewView(LoginRequiredMixin, View):
                 "review_url": reverse("analysis:event_review", args=[job.pk]) + run_q,
                 "ireview_url": reverse("analysis:interaction_review", args=[job.pk]) + run_q,
                 # Interactions to call (memory/88), one at a time like events.
-                "interactions": period.clip_interactions(c, request.user),
+                # They name no tube, so a tube's review has none.
+                "interactions": [] if tube else period.clip_interactions(c, request.user),
                 "add_url": reverse("analysis:add_missed_event", args=[job.pk]) + run_q,
                 # Events reviewers added as missed (memory/62 §3b), placed on
                 # the period's axis like the detected ones.
@@ -228,11 +276,12 @@ class PeriodReviewView(LoginRequiredMixin, View):
         span = (data["end"] - data["start"]).total_seconds()
         payload = {"start": data["start"].isoformat(timespec="seconds"), "span": span,
                    "clips": clips_json, "trips": trips,
-                   "trip_url": reverse("analysis:trip_review")}
+                   "trip_url": reverse("analysis:trip_review"),
+                   "tube": tube or "", "tube_label": period.tube_label(tube) if tube else ""}
         query = request.GET.copy()
         # Opened from a batch: name it and link back (memory/64), and offer its
         # other units and sites.
-        batch, places, days, metrics = None, [], [], None
+        batch, places, days, metrics, tubes, season, all_tubes = None, [], [], None, [], None, ""
         if request.GET.get("batch"):
             from apps.pipelines import batches
             from apps.pipelines.aggregate import batch_video_ids
@@ -250,15 +299,28 @@ class PeriodReviewView(LoginRequiredMixin, View):
                     place["on"] = (place["device"] == data["device"]
                                    and place["site"] == (None if data["device"] else data["site"]))
                 here = next((p["url"] for p in places if p["on"]), "")
+                # A tube's season (memory/91): the place's tubes, and the tube
+                # picked stays on as the days change.
+                tubes = [{**t, "url": f"{here}&tube={quote(t['reference'])}",
+                          "on": t["reference"] == tube} for t in data.get("tubes") or []]
+                all_tubes = here
+                if tube:
+                    here = f"{here}&tube={quote(tube)}"
                 # One day at a time (memory/84): the place's days, to step through.
                 for d in data.get("days") or []:
                     d["url"] = f"{here}&day={d['date'].isoformat()}"
                     d["on"] = d["date"] == data.get("day")
                 days = data.get("days") or []
+                if tube:
+                    season = _season(data["season"], here, data.get("day"))
+                    payload["next_open_url"] = _next_open(days, data.get("day"))
                 metrics = _metrics(first.batch_id, request.user)
         on = next((i for i, d in enumerate(days) if d["on"]), None)
+        if on is not None and on + 1 < len(days):
+            payload["next_day_url"] = days[on + 1]["url"]
         return render(request, "analysis/period_review.html", {
             "batch": batch, "places": places, "days": days, "metrics": metrics,
+            "tubes": tubes, "tube": tube, "all_tubes_url": all_tubes, "tube_label": payload["tube_label"], "season": season,
             "day": data.get("day"),
             "previous_day": days[on - 1] if on else None,
             "next_day": days[on + 1] if on is not None and on + 1 < len(days) else None,

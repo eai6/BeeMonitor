@@ -168,6 +168,34 @@ class GatherTests(PeriodBase):
         page = self.client.get(hotel["url"])
         self.assertEqual([c["title"] for c in page.context["payload"]["clips"]], ["a"])
 
+    def test_a_batch_with_no_unit_or_site_still_gets_a_review(self):
+        # Clips uploaded with no unit and no site: the review is the batch's own.
+        Video.objects.filter(pk__in=[self.a["video"].pk, self.b["video"].pk]).update(
+            device=None, site=None)
+        self.client.force_login(self.owner)
+        batch = self.client.get(reverse("pipelines:batch_detail", args=[self.batch]))
+        reviews = batch.context["period_reviews"]
+        self.assertEqual(len(reviews), 1)
+        page = self.client.get(reviews[0]["url"])
+        self.assertEqual(page.status_code, 200)
+        self.assertEqual([c["title"] for c in page.context["payload"]["clips"]], ["a", "b"])
+        # A bare batch link opens them too.
+        page = self.client.get(reverse("analysis:period_review"), {"batch": str(self.batch)})
+        self.assertEqual([c["title"] for c in page.context["payload"]["clips"]], ["a", "b"])
+        self.client.force_login(self.stranger)
+        self.assertEqual(self.client.get(reviews[0]["url"]).status_code, 404)
+
+    def test_a_batchs_unplaced_clips_are_a_place_of_their_own(self):
+        Video.objects.filter(pk=self.b["video"].pk).update(device=None, site=None)
+        self.client.force_login(self.owner)
+        batch = self.client.get(reverse("pipelines:batch_detail", args=[self.batch]))
+        reviews = {r["label"]: r for r in batch.context["period_reviews"]}
+        self.assertEqual(set(reviews), {"Hotel", "No unit or site"})
+        page = self.client.get(reviews["No unit or site"]["url"])
+        self.assertEqual([c["title"] for c in page.context["payload"]["clips"]], ["b"])
+        page = self.client.get(reviews["Hotel"]["url"])
+        self.assertEqual([c["title"] for c in page.context["payload"]["clips"]], ["a"])
+
 
 class AccessTests(PeriodBase):
     def test_a_stranger_gets_nothing(self):
@@ -827,3 +855,75 @@ class WholePlaceTests(PeriodBase):
             self.assertContains(r, f'data-pr-opt="{opt}"')
         for gone in ("data-pr-lanes", "data-pr-strip", 'name="from"', "data-pr-side-title"):
             self.assertNotContains(r, gone)
+
+
+class TubeSeasonTests(PeriodBase):
+    """memory/91: one nest tube over the season, day by day."""
+
+    def setUp(self):
+        super().setUp()
+        Device.objects.filter(pk=self.device.pk).update(nest_layout=[
+            {"id": 1, "box": [0.1, 0.1, 0.3, 0.3]}, {"id": 2, "box": [0.0, 0.6, 0.1, 0.7]}])
+        # Clip C, two days later: track 7 leaves tube 2.
+        rows = [{"frame": f, "track_id": 7, "cx": 0.05 if f < 10 else 0.5,
+                 "cy": 0.65 if f < 10 else 0.5, "detected": 1} for f in range(20)]
+        self.c = self.clip("c", datetime(2024, 5, 10, 10, 0, tzinfo=dt_timezone.utc), rows,
+                           {"7": {"marker": ""}})
+
+    def open(self, **params):
+        self.client.force_login(self.owner)
+        return self.client.get(reverse("analysis:period_review"),
+                               {"batch": str(self.batch), **params})
+
+    def tubes(self):
+        return {t["label"]: t for t in self.open().context["tubes"]}
+
+    def test_the_place_offers_its_tubes(self):
+        tubes = self.tubes()
+        self.assertEqual(list(tubes), ["Tube 1", "Tube 2"])
+        self.assertEqual(tubes["Tube 2"]["events"], 1)
+        self.assertGreater(tubes["Tube 1"]["events"], 1)
+
+    def test_a_tube_shows_only_its_days_clips_and_events(self):
+        ref = self.tubes()["Tube 2"]["reference"]
+        r = self.open(tube=ref)
+        p = r.context["payload"]
+        self.assertEqual([c["title"] for c in p["clips"]], ["c"])
+        self.assertEqual({e["reference"] for c in p["clips"] for e in c["events"]}, {ref})
+        self.assertEqual([c["interactions"] for c in p["clips"]], [[]])
+        self.assertEqual(p["tube_label"], "Tube 2")
+        self.assertEqual([str(d["date"]) for d in r.context["days"]], ["2024-05-10"])
+        self.assertIn(f"tube={ref}", r.context["days"][0]["url"])
+        # The season: every recorded day, the tube's events on each.
+        bars = r.context["season"]["bars"]
+        self.assertEqual([(str(b["date"]), b["events"]) for b in bars],
+                         [("2024-05-08", 0), ("2024-05-10", 1)])
+        self.assertEqual(bars[0]["url"], "")
+        self.assertContains(r, "Tube 2 over the season")
+
+    def test_a_tubes_trips_are_its_own(self):
+        ref = self.tubes()["Tube 1"]["reference"]
+        p = self.open(tube=ref).context["payload"]
+        self.assertEqual([c["title"] for c in p["clips"]], ["a", "b"])
+        self.assertEqual(len(p["trips"]), 1)
+        self.assertEqual(p["trips"][0]["reference"], ref)
+
+    def test_next_unreviewed_goes_on_to_the_next_day_with_one_open(self):
+        Video.objects.filter(pk=self.b["video"].pk).update(
+            recorded_at=datetime(2024, 5, 9, 11, 0, tzinfo=dt_timezone.utc))
+        ref = self.tubes()["Tube 1"]["reference"]
+        r = self.open(tube=ref, day="2024-05-08")
+        self.assertEqual([str(d["date"]) for d in r.context["days"]], ["2024-05-08", "2024-05-09"])
+        self.assertIn("day=2024-05-09", r.context["payload"]["next_open_url"])
+        # Every event of the first day called: it opens on the second.
+        self.call_every_event(self.a["run"])
+        r = self.open(tube=ref)
+        self.assertEqual([c["title"] for c in r.context["payload"]["clips"]], ["b"])
+        self.assertEqual(r.context["season"]["bars"][0]["called_pct"], 100)
+        self.assertEqual(r.context["payload"]["next_open_url"], "")
+
+    def test_an_unknown_tube_is_every_tube(self):
+        r = self.open(tube="99")
+        self.assertIsNone(r.context["tube"])
+        self.assertIsNone(r.context["season"])
+        self.assertEqual([c["title"] for c in r.context["payload"]["clips"]], ["a", "b"])
