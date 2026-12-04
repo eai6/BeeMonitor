@@ -203,6 +203,29 @@ class ReconcileTests(EngineTestCase):
         run.refresh_from_db()
         self.assertEqual(run.status, PipelineRun.Status.COMPLETED)
 
+    def test_a_run_stopped_after_its_gpu_step_is_finished(self):
+        """memory/92: the GPU step saved, then the worker died before the web
+        steps after it ran: no step running, steps pending, run Running."""
+        from unittest import mock
+
+        run = self._start(self._steps())
+        job = Job.objects.get()
+        JobResult.objects.create(job=job, tracking_csv_path="/tmp/bm-test-tracking.csv",
+                                 foraging_trip_count=1)
+        Job.objects.filter(pk=job.pk).update(status=Job.Status.COMPLETED)
+        job.refresh_from_db()
+        with mock.patch.object(engine, "advance_run"):
+            engine.on_job_finished(job)
+        run.refresh_from_db()
+        self.assertEqual(run.status, PipelineRun.Status.RUNNING)
+        self.assertEqual(run.step_state("d"), PipelineRun.STEP_DONE)
+        self.assertIn(PipelineRun.STEP_PENDING, [run.step_state(s["id"]) for s in run.steps])
+
+        engine.reconcile_user_runs(self.user)
+
+        run.refresh_from_db()
+        self.assertEqual(run.status, PipelineRun.Status.COMPLETED)
+
     def test_vanished_job_fails_the_step(self):
         run = self._start(self._steps())
         Job.objects.all().delete()

@@ -259,12 +259,15 @@ def start_run(run, steps=None, fresh=False, checked=False):
     advance_run(run.pk)
 
 
-def advance_run(run_pk):
-    """Advance a run as far as it can go right now (transactional + idempotent)."""
+def advance_run(run_pk, skip_locked=False):
+    """Advance a run as far as it can go right now (transactional + idempotent).
+
+    ``skip_locked``: if another worker is advancing the run right now, leave it
+    to them rather than wait (the reconciler, memory/92)."""
     with transaction.atomic():
-        try:
-            run = PipelineRun.objects.select_for_update().get(pk=run_pk)
-        except PipelineRun.DoesNotExist:
+        run = (PipelineRun.objects.select_for_update(skip_locked=skip_locked)
+               .filter(pk=run_pk).first())
+        if run is None:
             return
         if run.is_terminal:
             return
@@ -449,6 +452,11 @@ def reconcile_user_runs(user, limit=50):
     job cancelled/failed before the hook handled it) left the run "Running"
     forever. This replays the hook for any running step whose Job is terminal,
     and fails steps whose Job row vanished. Idempotent; never raises.
+
+    A run with steps pending and none running was stopped between saving its
+    GPU step and running the steps after it on the web (a worker killed or
+    restarted, memory/92): nothing else would ever pick it up, so it is
+    advanced here.
     """
     from apps.analysis.models import Job
 
@@ -463,6 +471,13 @@ def reconcile_user_runs(user, limit=50):
             status__in=[PipelineRun.Status.PENDING, PipelineRun.Status.RUNNING],
         ).order_by("started_at")[:limit])
         for run in runs:
+            states = [run.step_state(s.get("id")) for s in (run.steps or []) if s.get("id")]
+            if PipelineRun.STEP_PENDING in states and PipelineRun.STEP_RUNNING not in states:
+                try:
+                    advance_run(run.pk, skip_locked=True)
+                except Exception:  # one run must not stop the others
+                    logger.exception("could not advance stalled run %s", run.pk)
+                continue
             for step in (run.steps or []):
                 sid = step.get("id")
                 if run.step_state(sid) != PipelineRun.STEP_RUNNING:
