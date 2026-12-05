@@ -104,8 +104,9 @@ end become **enter** and **exit** events. Because both tables come from the same
 
 ### Accuracy
 
-Validated on bee hotels: on 110 minutes of video with 300 hand-annotated foraging events, precision was
-93.9%, recall 87.7% and F1 0.907 (full tracking). Other setups (flowers, lab assays) use the same detection and tracking but
+Validated on bee hotels: on 147 hand-reviewed clips (24.4 h) from two field sites in 2024, exits scored
+precision 0.91 and recall 0.98 (n = 1,196), entries 0.91 and 0.97 (n = 1,189), and foraging trips 0.83 and
+0.95 (n = 825). A reviewer checked every exit and entry the pipeline found and added the ones it missed. Other setups (flowers, lab assays) use the same detection and tracking but
 haven't been validated separately yet. Check a sample of your own results before relying on them.
 
 ## Glossary

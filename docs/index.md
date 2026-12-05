@@ -23,13 +23,19 @@ AGPLv3 on [GitHub](https://github.com/eai6/BeeMonitor). See [About](about.md) to
 
 ## Accuracy
 
-Validated on bee hotels: 110 minutes of video with 300 hand-annotated foraging events
+Validated on bee hotels: 147 hand-reviewed clips (24.4 h) from two field sites in 2024, in which a reviewer
+checked every exit and entry the pipeline found and added the ones it missed
 ([preprint](https://www.biorxiv.org/content/10.64898/2026.07.10.737879v1)).
 
-| Mode | Precision | Recall | F1 |
+| Measure | Precision | Recall | n |
 |---|---|---|---|
-| Full tracking | 93.9% | 87.7% | 0.907 |
-| Two-mode adaptive | 92.0% | 84.3% | 0.880 |
+| Exits | 0.91 | 0.98 | 1,196 |
+| Entries | 0.91 | 0.97 | 1,189 |
+| Foraging trips | 0.83 | 0.95 | 825 |
+
+n is the number of exits, entries or trips in the reviewed clips. The insect detector scores mAP50 0.978 on
+its validation frames. The videos, the review tables and the code that computes these numbers are on
+[Hugging Face](https://huggingface.co/datasets/eai6/beemonitor-2024).
 
 ## Acknowledgements
 

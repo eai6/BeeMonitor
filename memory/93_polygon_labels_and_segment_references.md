@@ -46,6 +46,16 @@ https://claude.ai/artifact/PyvAvk75Ghkd5gn2WqQKK8
   Needs the GPU image rebuilt and deployed (memory: push, then bump the tag).
   `sagemaker_backend/sam3/inference.py` is the retired separate image: unchanged.
 
+## Open: outlines for every SAM 3 class (2026-12-04)
+
+SAM 3 pre-labelling now outlines **every** class (bees too), deployed as
+dde44f9. Detection training is unaffected (it reads each label's box), but for
+detection-only labelling the polygons are clutter. The user chose to keep it
+as is for now: "we may need to adjust this all polygons in the future". If
+asked, the plan was: boxes by default, outlines only for classes chosen in a
+project setting ("Classes labelled as outlines"), which step 2 can reuse to
+decide what trains as a segment. Needs a web change and a GPU image rebuild.
+
 ## Step 2, to build
 
 - Trainer: `task` (detect/segment) on TrainingJob + CustomModel; `-seg` base
