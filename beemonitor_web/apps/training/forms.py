@@ -30,10 +30,11 @@ class TrainingCreateForm(forms.ModelForm):
 
     class Meta:
         model = TrainingJob
-        fields = ["project", "name", "base_model", "frame_filter",
+        fields = ["project", "name", "task", "base_model", "frame_filter",
                   "frames_with_class",
                   "epochs", "image_size", "batch_size", "val_percent", "test_percent"]
         widgets = {
+            "task": forms.RadioSelect,
             "name": forms.TextInput(attrs={
                 "class": "w-full border border-gray-300 rounded px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-amber-500 focus:border-amber-500",
                 "placeholder": "My Training Job",
@@ -79,6 +80,8 @@ class TrainingCreateForm(forms.ModelForm):
         super().__init__(*args, **kwargs)
         # Blank = the default 10% (clean_test_percent); 0 = no test set.
         self.fields["test_percent"].required = False
+        # No task sent (an older form or a script) = Detect, as before.
+        self.fields["task"].required = False
         if user:
             # Shared projects can be trained on: reading the dataset is a
             # viewer capability, and the training run spends the trainer's own
@@ -90,14 +93,19 @@ class TrainingCreateForm(forms.ModelForm):
         # Base Model select, as optgroups.
         finetune_choices = [("default", f"{DEFAULT_BEE_MODEL_LABEL} (fine-tune)")]
         self._custom_models = {}
+        # Which task each fine-tune source learned: a Segment job can only
+        # start from a Segment model, a Detect job from a Detect one.
+        self.source_tasks = {"default": TrainingJob.Task.DETECT}
         if user:
             for cm in CustomModel.objects.filter(
                 user=user, status=CustomModel.Status.READY, is_active=True,
             ).exclude(storage_key=""):
                 self._custom_models[cm.pk] = cm
+                self.source_tasks[f"cm:{cm.pk}"] = cm.task
                 map50 = (cm.metrics or {}).get("mAP50")
                 suffix = f" — mAP50 {map50}" if map50 else ""
-                finetune_choices.append((f"cm:{cm.pk}", f"{cm.name}{suffix} (fine-tune)"))
+                kind = " · Segment" if cm.task == TrainingJob.Task.SEGMENT else ""
+                finetune_choices.append((f"cm:{cm.pk}", f"{cm.name}{kind}{suffix} (fine-tune)"))
         self.fields["base_model"].choices = [
             ("Fine-tune an existing model", finetune_choices),
             ("Train from scratch (COCO-pretrained)", list(TrainingJob.BaseModel.choices)),
@@ -157,6 +165,9 @@ class TrainingCreateForm(forms.ModelForm):
             raise forms.ValidationError("Validation split must be between 5% and 50%.")
         return v
 
+    def clean_task(self):
+        return self.cleaned_data.get("task") or TrainingJob.Task.DETECT
+
     def clean_test_percent(self):
         v = self.cleaned_data.get("test_percent")
         if v is None:
@@ -186,6 +197,14 @@ class TrainingCreateForm(forms.ModelForm):
 
         choice = cleaned.get("base_model") or ""
         valid_archs = {v for v, _ in TrainingJob.BaseModel.choices}
+        task = cleaned.get("task") or TrainingJob.Task.DETECT
+        source_task = self.source_tasks.get(choice)
+        if source_task and source_task != task:
+            self.add_error("base_model", (
+                "A Segment job starts from a Segment model or from scratch: this model "
+                "only learned boxes." if task == TrainingJob.Task.SEGMENT else
+                "This is a Segment model: pick Segment, or a Detect model to fine-tune."))
+            return cleaned
         if choice == "default":
             self.instance.init_weights_key = DEFAULT_BEE_MODEL_KEY
             self.instance.init_from_label = DEFAULT_BEE_MODEL_LABEL

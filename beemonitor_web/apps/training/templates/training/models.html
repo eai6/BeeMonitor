@@ -31,7 +31,7 @@
           <a href="{% url 'training:model_detail' m.pk %}" class="text-amber-600 hover:underline font-medium">{{ m.name }}</a>
         </td>
         <td class="px-6 py-4 text-sm">
-          <span class="inline-flex px-2 py-0.5 text-xs font-medium rounded-full bg-blue-100 text-blue-800">{{ m.get_model_type_display }}</span>
+          <span class="inline-flex px-2 py-0.5 text-xs font-medium rounded-full bg-blue-100 text-blue-800">{{ m.get_model_type_display }}</span>{% if m.task == "segment" %} <span class="inline-flex px-2 py-0.5 text-xs font-medium rounded-full bg-pink-100 text-pink-800">Segment</span>{% endif %}
         </td>
         <td class="px-6 py-4 text-sm text-gray-500">{{ m.base_model }}</td>
         <td class="px-6 py-4 text-sm text-gray-500">

@@ -1,7 +1,7 @@
 # 93 · Polygon labels, segmentation training, segment references
 
 Status: **step 1 built** (2026-12-04): editor polygon tool, SAM 3 outlines.
-Step 2 (trainer + pipeline) not started. Design canvas:
+**Step 2a built** (2026-12-05): the Segment trainer. Step 2b (pipeline) not started. Design canvas:
 https://claude.ai/artifact/PyvAvk75Ghkd5gn2WqQKK8
 
 ## The ask
@@ -56,11 +56,32 @@ asked, the plan was: boxes by default, outlines only for classes chosen in a
 project setting ("Classes labelled as outlines"), which step 2 can reuse to
 decide what trains as a segment. Needs a web change and a GPU image rebuild.
 
-## Step 2, to build
+## Step 2a, built: the Segment trainer
 
-- Trainer: `task` (detect/segment) on TrainingJob + CustomModel; `-seg` base
-  models; YOLO-seg label lines (polygon, or box as 4 points); `(M)` metrics;
-  outline previews; export/test split as today.
+- `Task` (detect/segment) on TrainingJob and CustomModel (migration 0017),
+  default Detect; a form post without it is Detect.
+- Form: Task cards above Base Model. The Base Model list is unchanged;
+  Segment uses its `-seg` weights (`views.ultralytics_weights(base, task)`;
+  every listed model has one in Ultralytics 8.4). A fine-tune source must
+  have learned the same task (the default bee model is Detect): greyed out
+  in the select, refused in `clean()`.
+- Labels: `training/labels.py label_lines` (polygon → outline, box → its 4
+  corners, normalised and kept on the frame); the dataset summary counts
+  outlines and boxes, shown under Task on the job page.
+- `train.py`: manifest `task`; `mask_*` metrics from `(M)` keys, test
+  `r.seg`, epoch `mask_mAP50` (box columns exclude `(m)`); no ONNX copy for
+  Segment (the CPU tube counter reads boxes). Val previews draw masks as is.
+  Checked locally: a 1-epoch `yolo26n-seg.yaml` run on outline + rectangle
+  labels trains and reports exactly these keys.
+- Pages: mask cards (validation and test), a Mask mAP50 line in the epoch
+  chart, a Segment badge on the model list and page.
+- Not done: the annotation project's dataset export zip still writes boxes
+  only (`annotations/views.py` `to_yolo_format`).
+- Trainer image is `:latest`, so CI's build is enough (no pulumi). A Segment
+  job started before that build trains, but without mask metrics.
+
+## Step 2b, to build
+
 - Pipeline: GPU sampled Detect with a `-seg` model reads `r.masks.xy` →
   `points`; `_sampled_references` / `ops.count_distinct_objects` carry them;
   `retrack/run.py:134` cache key gains points.

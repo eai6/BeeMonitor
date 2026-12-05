@@ -33,11 +33,13 @@ _DEFAULT_INSTANCE = "ml.g5.xlarge"
 _MAX_TRAIN_SECONDS = 4 * 60 * 60  # SageMaker StoppingCondition cap
 
 
-def ultralytics_weights(base_model: str) -> str:
+def ultralytics_weights(base_model: str, task: str = "detect") -> str:
     """The Ultralytics weights name for a base model. YOLO11's files are
     yolo11n.pt, not yolov11n.pt — the stored value predates that, and sent as
-    is the trainer could not find it."""
-    return {"yolov11n": "yolo11n", "yolov11s": "yolo11s"}.get(base_model, base_model)
+    is the trainer could not find it. A Segment job uses the same model's
+    ``-seg`` weights (memory/93)."""
+    name = {"yolov11n": "yolo11n", "yolov11s": "yolo11s"}.get(base_model, base_model)
+    return f"{name}-seg" if task == TrainingJob.Task.SEGMENT else name
 
 
 def _boto3(service: str):
@@ -114,24 +116,6 @@ def _val_prediction_images(keys, job_pk=None):
         return [], False
 
     return images, not images
-
-
-def _yolo_label_subset(ann, name_to_new_id: dict) -> str:
-    """YOLO label lines for only the boxes whose class is in the subset,
-    renumbered to the compact 0..k ids in ``name_to_new_id`` (keyed by class
-    name). Boxes of other classes are dropped; an all-dropped frame yields ""
-    (a valid negative)."""
-    lines = []
-    for box in (ann.boxes or []):
-        name = box.get("class")
-        if name not in name_to_new_id:
-            continue
-        cx = (box["x"] + box["w"] / 2) / ann.image_width
-        cy = (box["y"] + box["h"] / 2) / ann.image_height
-        w = box["w"] / ann.image_width
-        h = box["h"] / ann.image_height
-        lines.append(f"{name_to_new_id[name]} {cx:.6f} {cy:.6f} {w:.6f} {h:.6f}")
-    return "\n".join(lines)
 
 
 def _build_training_payload(job: TrainingJob) -> tuple[list, list[dict]]:
@@ -212,6 +196,8 @@ def _build_training_payload(job: TrainingJob) -> tuple[list, list[dict]]:
     # Lets you train, e.g., a nest-hole model on just the frames with nest holes.
     frame_class_filter = set(subset) if subset else None
     skipped_frames = 0
+    from .labels import label_lines
+    outline_count = rect_count = 0
 
     # Group annotations by video
     video_groups: dict[int, dict] = {}
@@ -237,7 +223,15 @@ def _build_training_payload(job: TrainingJob) -> tuple[list, list[dict]]:
                 job.pk, vid_pk, ann.video.title, ann.video.storage_key,
             )
         base_name = f"{ann.video.title}_f{ann.frame_number:06d}"
-        yolo_label = _yolo_label_subset(ann, name_to_new_id) if name_to_new_id is not None else ann.to_yolo_format()
+        # A class subset drops other classes' labels and renumbers the kept
+        # ones 0..k; Segment writes outlines (labels.py, memory/93).
+        yolo_label = label_lines(ann, name_to_new_id, job.task)
+        for box in ann.boxes or []:
+            if name_to_new_id is None or box.get("class") in name_to_new_id:
+                if isinstance(box.get("points"), list) and len(box["points"]) >= 3:
+                    outline_count += 1
+                else:
+                    rect_count += 1
         box_count = len(ann.boxes) if ann.boxes else 0
         frame = {"frame_number": ann.frame_number, "filename": f"{base_name}.jpg", "label": yolo_label}
         if ann.frame_image_path:
@@ -274,6 +268,10 @@ def _build_training_payload(job: TrainingJob) -> tuple[list, list[dict]]:
         "dataset": {
             "frames": total_frames,
             "videos": len(video_annotations),
+            "task": job.task,
+            # Segment: polygons train as outlines, boxes as rectangles.
+            "outline_labels": outline_count,
+            "box_labels": rect_count,
             "classes": classes,
             "frame_filter": job.get_frame_filter_display(),
             "frames_with_class": bool(job.frames_with_class),
@@ -344,7 +342,8 @@ def _spawn_training_job(job_pk: int) -> None:
         manifest = {
             "job_id": str(job.pk),
             "user_id": str(job.user_id),
-            "base_model": ultralytics_weights(job.base_model),
+            "base_model": ultralytics_weights(job.base_model, job.task),
+            "task": job.task,
             "init_weights_key": job.init_weights_key,  # fine-tune source (models bucket), "" = scratch
             "epochs": job.epochs,
             "imgsz": job.image_size,
@@ -444,6 +443,8 @@ class TrainingCreateView(LoginRequiredMixin, CreateView):
             str(p.pk): (p.classes or [])
             for p in AnnotationProject.accessible(self.request.user)
         })
+        # Fine-tune sources' tasks, so picking Segment greys out Detect models.
+        ctx["source_tasks_json"] = _json.dumps(getattr(ctx["form"], "source_tasks", {}))
         return ctx
 
     def form_valid(self, form):
@@ -558,6 +559,8 @@ def _build_epoch_charts(em):
             ("precision", "Precision", "#2563eb"),
             ("recall", "Recall", "#16a34a"),
             ("f1", "F1", "#9333ea"),
+            # Segment jobs only (memory/93): the outlines' mAP50.
+            ("mask_mAP50", "Mask mAP50", "#db2777"),
         ], 1.0, at=best),
         "detection_ymax": 1.0,
         "loss": _line_series(em, [
@@ -709,6 +712,7 @@ def poll_training_jobs(user=None) -> dict:
                     "user": job.user,
                     "name": f"{job.name} (trained)",
                     "model_type": CustomModel.ModelType.CUSTOM,
+                    "task": job.task,
                     # Fine-tunes inherit the source's architecture, not the
                     # placeholder arch stored on the job — label the lineage.
                     "base_model": (f"fine-tuned: {job.init_from_label}"[:50]
@@ -873,7 +877,7 @@ def _training_snapshot(job):
         "hours": hours,
         "classes": list(job.class_subset or project.classes or []),
         # How it was trained, so a shared model can be reproduced.
-        "settings": {"base_model": job.base_model, "epochs": job.epochs,
+        "settings": {"task": job.task, "base_model": job.base_model, "epochs": job.epochs,
                      "image_size": job.image_size, "batch_size": job.batch_size,
                      "val_percent": job.val_percent, "test_percent": job.test_percent,
                      **(job.hyperparams or {})},

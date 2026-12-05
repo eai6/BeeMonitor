@@ -254,9 +254,22 @@ def _train(manifest: dict, data_yaml: Path) -> dict:
         "precision": _m("metrics/precision(B)", "metrics/precision"),
         "recall": _m("metrics/recall(B)", "metrics/recall"),
     }
+    if _segment(manifest):
+        # A Segment model is scored on its outlines too (memory/93): (M) = mask.
+        metrics.update({
+            "mask_mAP50": _m("metrics/mAP50(M)"),
+            "mask_mAP50_95": _m("metrics/mAP50-95(M)"),
+            "mask_precision": _m("metrics/precision(M)"),
+            "mask_recall": _m("metrics/recall(M)"),
+        })
     epoch_metrics, best_epoch = _epoch_metrics()
     return {"best": best, "metrics": metrics, "epochs": epochs,
             "epoch_metrics": epoch_metrics, "best_epoch": best_epoch}
+
+
+def _segment(manifest: dict) -> bool:
+    """A Segment job (memory/93): outline labels, -seg weights, mask metrics."""
+    return manifest.get("task") == "segment"
 
 
 def _test_metrics(best: Path, data_yaml: Path, manifest: dict) -> dict:
@@ -269,8 +282,13 @@ def _test_metrics(best: Path, data_yaml: Path, manifest: dict) -> dict:
         name="test", exist_ok=True, plots=False, verbose=False,
     )
     box = r.box
-    return {"mAP50": round(float(box.map50), 4), "mAP50_95": round(float(box.map), 4),
-            "precision": round(float(box.mp), 4), "recall": round(float(box.mr), 4)}
+    out = {"mAP50": round(float(box.map50), 4), "mAP50_95": round(float(box.map), 4),
+           "precision": round(float(box.mp), 4), "recall": round(float(box.mr), 4)}
+    seg = getattr(r, "seg", None) if _segment(manifest) else None
+    if seg is not None:
+        out.update({"mask_mAP50": round(float(seg.map50), 4), "mask_mAP50_95": round(float(seg.map), 4),
+                    "mask_precision": round(float(seg.mp), 4), "mask_recall": round(float(seg.mr), 4)})
+    return out
 
 
 def _epoch_metrics() -> tuple[list, "int | None"]:
@@ -298,20 +316,25 @@ def _epoch_metrics() -> tuple[list, "int | None"]:
         with open(csv_path, newline="") as f:
             for i, raw in enumerate(_csv.DictReader(f)):
                 row = {(k or "").strip(): v for k, v in raw.items()}
-                p = _num(row, ["precision"])
-                r = _num(row, ["recall"])
+                p = _num(row, ["precision"], ["(m)"])
+                r = _num(row, ["recall"], ["(m)"])
                 f1 = round(2 * p * r / (p + r), 5) if p and r and (p + r) else None
                 ep = _num(row, ["epoch"])
-                out.append({
+                row_out = {
                     "epoch": int(ep) if ep is not None else i + 1,
-                    "mAP50": _num(row, ["map50"], ["95"]),
-                    "mAP50_95": _num(row, ["map50-95"]) or _num(row, ["map", "95"]),
+                    "mAP50": _num(row, ["map50"], ["95", "(m)"]),
+                    "mAP50_95": _num(row, ["map50-95"], ["(m)"]) or _num(row, ["map", "95"], ["(m)"]),
                     "precision": p,
                     "recall": r,
                     "f1": f1,
                     "box_loss": _num(row, ["train", "box", "loss"]) or _num(row, ["box", "loss"]),
                     "cls_loss": _num(row, ["train", "cls", "loss"]) or _num(row, ["cls", "loss"]),
-                })
+                }
+                # A Segment job's mask columns, metrics/mAP50(M) (memory/93).
+                mask = _num(row, ["map50", "(m)"], ["95"])
+                if mask is not None:
+                    row_out["mask_mAP50"] = mask
+                out.append(row_out)
     except Exception as e:  # noqa: BLE001 - curves are best-effort
         log(f"epoch-metrics parse failed (non-fatal): {e}")
         return [], None
@@ -428,10 +451,13 @@ def main() -> int:
         _s3.upload_file(str(out["best"]), MODELS_BUCKET, model_key)
         log(f"uploaded best.pt -> s3://{MODELS_BUCKET}/{model_key}")
         _write_partial_result(result_key, model_key, out, n_train, n_val, n_test, t0)
-        try:
-            _export_onnx(out["best"], model_key)
-        except Exception as e:  # noqa: BLE001 - the model is usable without it
-            log(f"ONNX export failed (non-fatal; scripts/export_onnx.py can redo it): {e}")
+        # The CPU copy is for counting tubes from boxes (memory/82); a Segment
+        # model runs on the GPU only.
+        if not _segment(manifest):
+            try:
+                _export_onnx(out["best"], model_key)
+            except Exception as e:  # noqa: BLE001 - the model is usable without it
+                log(f"ONNX export failed (non-fatal; scripts/export_onnx.py can redo it): {e}")
 
         test_metrics = None
         if n_test:

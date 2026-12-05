@@ -4,7 +4,15 @@ from django.db import models
 from apps.analysis.models import Job
 
 
+class Task(models.TextChoices):
+    """What a model learns (memory/93): boxes, or outlines with their boxes."""
+    DETECT = "detect", "Detect"
+    SEGMENT = "segment", "Segment"
+
+
 class TrainingJob(models.Model):
+    Task = Task
+
     class Status(models.TextChoices):
         QUEUED = "queued", "Queued"
         PREPARING = "preparing", "Preparing"
@@ -38,6 +46,11 @@ class TrainingJob(models.Model):
         related_name="training_jobs",
     )
     name = models.CharField(max_length=200)
+    task = models.CharField(
+        max_length=10, choices=Task.choices, default=Task.DETECT,
+        help_text="Detect trains boxes; Segment trains outlines (a polygon label as its "
+                  "outline, a box label as a rectangle) with the base model's -seg weights.",
+    )
     base_model = models.CharField(max_length=50, choices=BaseModel.choices)
     frame_filter = models.CharField(
         max_length=10, choices=FrameFilter.choices, default=FrameFilter.ALL,
@@ -113,6 +126,8 @@ class TrainingJob(models.Model):
 
 
 class CustomModel(models.Model):
+    Task = Task
+
     class ModelType(models.TextChoices):
         NEST_DETECTION = "nest_detection", "Nest Detection"
         BEE_TRACKING = "bee_tracking", "Bee Tracking"
@@ -140,6 +155,8 @@ class CustomModel(models.Model):
         default=ModelType.CUSTOM,
     )
     base_model = models.CharField(max_length=50)
+    # A Segment model also gives each detection its outline (memory/93).
+    task = models.CharField(max_length=10, choices=Task.choices, default=Task.DETECT)
     storage_key = models.CharField(max_length=500, blank=True)
     classes = models.JSONField(default=list)
     metrics = models.JSONField(default=dict, blank=True)
