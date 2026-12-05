@@ -378,4 +378,6 @@ Total about $160. PRO ($9/month) only if the free tier refuses.
   - the `paper-v1.0` GitHub release, then `code`;
   - the nest training zip (Roboflow -22 export, from the user);
   - optionally, a note on the 3 frames of job 10 edited after it started;
-  - then the DOI, which locks the repo.
+  - ~~then the DOI~~: done by the user, 10.57967/hf/11917 (2026-11-28,
+    DataCite version a9b73bb). It resolves to the repo's main page; the repo
+    still accepts uploads (paper-v1.0 re-cut to dd3cd9b on 2026-12-05).
