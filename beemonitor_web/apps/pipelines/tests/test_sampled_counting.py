@@ -206,6 +206,16 @@ class SampledAnalyzerTests(ExecutorTestCase):
         self.assertEqual(out["distinct_objects"], 3)
         self.assertIn("distinct object", out["note"])
 
+    def test_distinct_rows_from_a_segment_model_keep_their_columns(self):
+        """Outlines go to references (memory/93), not into the count table."""
+        frames = [{"frame_number": 0, "boxes": [
+            {"x": 10, "y": 10, "w": 20, "h": 20, "class": "nest_tube", "confidence": 0.9,
+             "points": [[10, 10], [30, 10], [10, 30]]}]}]
+        out = self._count("distinct", frames)
+
+        self.assertEqual(out["distinct_objects"], 1)
+        self.assertNotIn("points", out["rows"][0])
+
     def test_modal_reads_the_sampled_frames(self):
         out = self._count("modal", static_scene(n_frames=4, n_objects=2))
 

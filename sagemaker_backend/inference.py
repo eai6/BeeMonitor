@@ -514,19 +514,31 @@ def _frame_detector(payload, pipeline, classes, class_index, conf):
         def _detect(frame):
             out = []
             for r in yolo(frame, conf=conf, verbose=False):
-                for box in r.boxes:
+                # A Segment model (memory/93) also gives each box its outline.
+                outlines = getattr(r.masks, "xy", None) if getattr(r, "masks", None) is not None else None
+                for k, box in enumerate(r.boxes):
                     cls_id = int(box.cls[0])
                     name = (r.names.get(cls_id, f"class_{cls_id}") or "").lower()
                     if name not in class_index:
                         continue
                     x1, y1, x2, y2 = box.xyxy[0].tolist()
-                    out.append({
+                    item = {
                         "x": round(x1), "y": round(y1),
                         "w": round(x2 - x1), "h": round(y2 - y1),
                         "class": classes[class_index[name]],
                         "class_id": class_index[name],
                         "confidence": round(float(box.conf[0]), 3),
-                    })
+                    }
+                    if outlines is not None and k < len(outlines):
+                        from beemonitor.detection.outline import simplify_polygon
+                        try:
+                            points = simplify_polygon(outlines[k])
+                        except Exception:  # an outline must never cost the box
+                            logger.exception("segment outline failed")
+                            points = None
+                        if points:
+                            item["points"] = points
+                    out.append(item)
             return out
 
     return _detect

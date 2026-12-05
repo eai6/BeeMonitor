@@ -41,7 +41,10 @@ def yolo_models(user) -> list[dict]:
     out = _builtin()
     for m in (CustomModel.usable(user).exclude(model_type=CustomModel.ModelType.EVENT_CLASSIFIER)
               .order_by("-pk")):
-        out.append({"id": str(m.pk), "name": m.name, "classes": list(m.classes or []),
+        # A Segment model's detections carry outlines (memory/93): as a
+        # reference, each object is its outline, not its box.
+        name = f"{m.name} · Segment (outlines)" if m.task == CustomModel.Task.SEGMENT else m.name
+        out.append({"id": str(m.pk), "name": name, "classes": list(m.classes or []),
                     "key": m.storage_key})
     return out
 

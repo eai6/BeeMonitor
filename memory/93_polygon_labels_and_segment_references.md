@@ -1,7 +1,8 @@
 # 93 · Polygon labels, segmentation training, segment references
 
 Status: **step 1 built** (2026-12-04): editor polygon tool, SAM 3 outlines.
-**Step 2a built** (2026-12-05): the Segment trainer. Step 2b (pipeline) not started. Design canvas:
+**Step 2a built** (2026-12-05): the Segment trainer. **Step 2b built**
+(2026-12-05): a Segment model's outlines as pipeline references. Design canvas:
 https://claude.ai/artifact/PyvAvk75Ghkd5gn2WqQKK8
 
 ## The ask
@@ -80,8 +81,21 @@ decide what trains as a segment. Needs a web change and a GPU image rebuild.
 - Trainer image is `:latest`, so CI's build is enough (no pulumi). A Segment
   job started before that build trains, but without mask metrics.
 
-## Step 2b, to build
+## Step 2b, built: outlines as references
 
-- Pipeline: GPU sampled Detect with a `-seg` model reads `r.masks.xy` →
-  `points`; `_sampled_references` / `ops.count_distinct_objects` carry them;
-  `retrack/run.py:134` cache key gains points.
+- GPU (`sagemaker_backend/inference.py` `_frame_detector`, YOLO branch): a
+  `-seg` model's `r.masks.xy[k]` → `points` (pixels) via
+  `outline.simplify_polygon` (≤64 points). This branch serves both a sampled
+  Detect node and project pre-annotation with your own model, so a Segment
+  model pre-labels with outlines too. Needs the GPU image (push, bump tag).
+- `ops._sampled_shapes` carries points; `sampled_boxes` is unchanged (3-tuples).
+  `count_distinct_objects` keeps the best detection's outline per object
+  (or the first with one); the count-metric table drops it.
+- `executors._sampled_references` scales points to 0..1 beside the box, in
+  `nest_layout`; `ops.roi_references` / `_inside` already use them.
+- Detect node's model picker: "<name> · Segment (outlines)".
+- Only the **sampled** Detect path gives outlines. A full-frame (tracking)
+  Detect node used as a reference, and photos, stay boxes.
+- Not changed: the re-track key (`retrack/run.py tubes_key`) fingerprints
+  boxes only; the tracker keeps a lost track at tube boxes, so outlines
+  don't change its result.

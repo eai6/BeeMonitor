@@ -1013,6 +1013,12 @@ def sampled_boxes(frames, label=""):
     ``[{frame_number, boxes: [{x, y, w, h, class, confidence}]}, ...]`` — boxes in
     native pixels, x/y/w/h rather than corners.
     """
+    return [d[:3] for d in _sampled_shapes(frames, label)]
+
+
+def _sampled_shapes(frames, label=""):
+    """``sampled_boxes`` with each box's outline, ``points`` in pixels, or
+    None: a Segment model's detections carry one (memory/93)."""
     wanted = {p.strip().lower() for p in str(label).split(",") if p.strip()}
     out = []
     for frame in frames or []:
@@ -1025,7 +1031,12 @@ def sampled_boxes(frames, label=""):
                 w, h = float(b["w"]), float(b["h"])
             except (KeyError, TypeError, ValueError):
                 continue
-            out.append((n, (x, y, x + w, y + h), float(b.get("confidence") or 0.0)))
+            pts = b.get("points")
+            try:
+                pts = [(float(px), float(py)) for px, py in pts] if pts and len(pts) >= 3 else None
+            except (TypeError, ValueError):
+                pts = None
+            out.append((n, (x, y, x + w, y + h), float(b.get("confidence") or 0.0), pts))
     return out
 
 
@@ -1042,21 +1053,24 @@ def count_distinct_objects(frames, label="", iou_threshold=0.5):
     output jitters by a few pixels between frames — exact matching would report
     one object per frame.
     """
-    detections = sampled_boxes(frames, label)
+    detections = _sampled_shapes(frames, label)
     if not detections:
         return {"distinct_objects": 0, "rows": [], "frames_sampled": len(frames or [])}
 
-    # Strongest detections first, so each cluster is anchored on its best box.
+    # Strongest detections first, so each cluster is anchored on its best box
+    # (and, from a Segment model, that box's outline).
     detections.sort(key=lambda d: -d[2])
     clusters = []
-    for _frame, box, conf in detections:
+    for _frame, box, conf, points in detections:
         for c in clusters:
             if _iou(c["box"], box) >= iou_threshold:
                 c["hits"] += 1
                 c["confidence"] += conf
+                if c["points"] is None and points:
+                    c["points"] = points
                 break
         else:
-            clusters.append({"box": box, "hits": 1, "confidence": conf})
+            clusters.append({"box": box, "hits": 1, "confidence": conf, "points": points})
 
     rows = []
     for i, c in enumerate(sorted(clusters, key=lambda c: (c["box"][1], c["box"][0])), 1):
@@ -1068,6 +1082,8 @@ def count_distinct_objects(frames, label="", iou_threshold=0.5):
             "seen_in_frames": c["hits"],
             "confidence": round(c["confidence"] / c["hits"], 3),
         })
+        if c["points"]:
+            rows[-1]["points"] = [[round(px, 1), round(py, 1)] for px, py in c["points"]]
     return {"distinct_objects": len(rows), "rows": rows,
             "frames_sampled": len(frames or [])}
 

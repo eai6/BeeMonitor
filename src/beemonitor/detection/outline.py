@@ -34,6 +34,24 @@ def mask_to_polygon(mask, max_points: int = MAX_POINTS) -> Optional[List[List[in
     contour = max(contours, key=cv2.contourArea)
     if cv2.contourArea(contour) < MIN_AREA:
         return None
+    return _simplify(contour, max_points)
+
+
+def simplify_polygon(points, max_points: int = MAX_POINTS) -> Optional[List[List[int]]]:
+    """An outline already given as points (a YOLO ``-seg`` model's
+    ``masks.xy``, pixels) simplified the same way: at most ``max_points``.
+    None when it has fewer than three points or no area."""
+    import cv2
+
+    pts = np.asarray(points, dtype=np.float32).reshape(-1, 1, 2)
+    if len(pts) < 3 or cv2.contourArea(pts) < MIN_AREA:
+        return None
+    return _simplify(pts, max_points)
+
+
+def _simplify(contour, max_points):
+    import cv2
+
     perimeter = cv2.arcLength(contour, True)
     eps = 0.004 * perimeter
     approx = cv2.approxPolyDP(contour, eps, True)
@@ -42,4 +60,4 @@ def mask_to_polygon(mask, max_points: int = MAX_POINTS) -> Optional[List[List[in
         approx = cv2.approxPolyDP(contour, eps, True)
     if len(approx) < 3:
         return None
-    return [[int(p[0][0]), int(p[0][1])] for p in approx]
+    return [[int(round(float(p[0][0]))), int(round(float(p[0][1])))] for p in approx]

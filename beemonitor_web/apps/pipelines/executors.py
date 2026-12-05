@@ -291,10 +291,20 @@ def _sampled_references(frames, label, run, index, context):
         return []
     w, h = float(video.width), float(video.height)
     rows = ops.count_distinct_objects(frames, label)["rows"]
-    return [{"id": r["object"],
-             "box": [round(max(0.0, min(1.0, v)), 5)
-                     for v in (r["x1"] / w, r["y1"] / h, r["x2"] / w, r["y2"] / h)]}
-            for r in rows]
+
+    def _unit(v):
+        return round(max(0.0, min(1.0, v)), 5)
+
+    refs = []
+    for r in rows:
+        ref = {"id": r["object"],
+               "box": [_unit(v) for v in (r["x1"] / w, r["y1"] / h, r["x2"] / w, r["y2"] / h)]}
+        # A Segment model's outline (memory/93): the reference is the flower,
+        # not the board around it. Events, interactions and trips test it.
+        if r.get("points"):
+            ref["points"] = [[_unit(px / w), _unit(py / h)] for px, py in r["points"]]
+        refs.append(ref)
+    return refs
 
 
 # ── Local executors ───────────────────────────────────────────────────────────
@@ -1084,6 +1094,9 @@ def _exec_analyze_detection_count(step, run, context, inputs, index):
             except (TypeError, ValueError):
                 iou = 0.5
             summary = ops.count_distinct_objects(frames, want, iou_threshold=iou)
+            # Outlines are for references; the count table keeps its columns.
+            for row in summary["rows"]:
+                row.pop("points", None)
             note = (f"{summary['distinct_objects']} distinct object(s) across "
                     f"{summary['frames_sampled']} sampled frame(s); boxes "
                     f"overlapping by IoU >= {iou} counted once.")

@@ -43,3 +43,14 @@ def test_the_detector_keeps_outlines_only_when_asked():
     assert len(with_outline[0]) == 6 and with_outline[0][5]
     without = Sam3Detector()._found(post)
     assert without[0][5] is None
+
+
+def test_a_seg_models_outline_is_simplified_like_a_masks():
+    from beemonitor.detection.outline import simplify_polygon
+    import math
+    circle = [[150 + 60 * math.cos(t / 500 * 2 * math.pi), 100 + 60 * math.sin(t / 500 * 2 * math.pi)]
+              for t in range(500)]
+    pts = simplify_polygon(np.array(circle, dtype=np.float32), max_points=20)
+    assert 3 <= len(pts) <= 20 and all(isinstance(v, int) for p in pts for v in p)
+    assert simplify_polygon([[0, 0], [1, 1]]) is None
+    assert simplify_polygon([[0, 0], [2, 0], [0, 2]]) is None   # too small to keep
