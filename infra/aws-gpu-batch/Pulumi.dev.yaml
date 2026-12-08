@@ -8,3 +8,4 @@ config:
   # One GPU worker per job; the scaler starts at most this many per lane.
   beemonitor-gpu-batch:main-max-workers: "4"
   beemonitor-gpu-batch:sam3-max-workers: "4"
+encryptionsalt: v1:T4qFkr0S+rc=:v1:/bmIU9lRElcqy6Gg:KYok3SWgIWrHJkVC1zMRefB9tYlu1w==
