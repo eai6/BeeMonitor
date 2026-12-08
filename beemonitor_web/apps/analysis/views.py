@@ -21,6 +21,7 @@ from config.storage import get_s3_client
 from .forms import JobCreateForm
 from .models import Job, JobResult, GPU_TIERS
 from .pricing import price_run
+from . import gpu_transport  # EC2 Batch or SageMaker (memory/94)
 
 logger = logging.getLogger(__name__)
 
@@ -505,9 +506,13 @@ def _launch_gpu(payload, video, mid):
             payload = {**payload, "start_frame": window[0]}
             if window[1] is not None:
                 payload["end_frame"] = window[1]
-        input_uri = _put_inference_payload(mid, payload)
-        output_uri, failure_uri = _invoke_endpoint_async(mid, input_uri, endpoint)
-        return output_uri, ({"failure_location": failure_uri} if failure_uri else {})
+        sent = gpu_transport.send(
+            mid, payload, endpoint,
+            lambda: _invoke_endpoint_async(mid, _put_inference_payload(mid, payload), endpoint))
+        cfg = {"gpu": sent.record}
+        if sent.failure_uri:
+            cfg["failure_location"] = sent.failure_uri
+        return sent.output_uri, cfg
 
     chunks = []
     for i, (start, end) in enumerate(ranges):
@@ -517,12 +522,15 @@ def _launch_gpu(payload, video, mid):
         if end is not None:
             cp["end_frame"] = end
         cp["visualize"] = False  # a merged annotated video isn't supported
-        input_uri = _put_inference_payload(cp["job_id"], cp)
-        out_uri, fail_uri = _invoke_endpoint_async(cp["job_id"], input_uri, endpoint)
+        sent = gpu_transport.send(
+            cp["job_id"], cp, endpoint,
+            lambda cp=cp: _invoke_endpoint_async(
+                cp["job_id"], _put_inference_payload(cp["job_id"], cp), endpoint))
         # start_frame is kept so the merge knows where the seams are and can
         # rejoin tracks the boundary cut in half.
-        chunks.append({"i": i, "output_uri": out_uri, "start_frame": start,
-                       "failure_uri": fail_uri, "result": None})
+        chunks.append({"i": i, "output_uri": sent.output_uri, "start_frame": start,
+                       "failure_uri": sent.failure_uri, "result": None,
+                       "gpu": sent.record})
     logger.info("job %s: video %.0fs chunked into %d invocations",
                 mid, float(video.duration_seconds or 0), len(chunks))
     return chunks[0]["output_uri"], {"chunks": chunks}
@@ -1023,6 +1031,22 @@ def _handle_unspawned_job(job, age) -> int:
     return 1
 
 
+def _fail_over_job(job) -> bool:
+    """Apply gpu_transport's failover to a single-invocation Job. True when its
+    record changed (moved to SageMaker, or found running on EC2)."""
+    cfg = dict(job.config or {})
+    moved = gpu_transport.fail_over_if_due(cfg.get("gpu"))
+    if moved is None:
+        return False
+    cfg["gpu"] = moved.record
+    if moved.output_uri:
+        cfg["failure_location"] = moved.failure_uri
+        Job.objects.filter(pk=job.pk).update(modal_call_id=moved.output_uri, config=cfg)
+    else:
+        Job.objects.filter(pk=job.pk).update(config=cfg)
+    return True
+
+
 def _poll_sagemaker_results(jobs) -> int:
     """Check each job's expected output S3 URI. Update DB on completion.
 
@@ -1095,6 +1119,11 @@ def _poll_sagemaker_results(jobs) -> int:
                 if code not in {"NoSuchKey", "404", "NotFound"}:
                     raise
 
+            # Neither yet. Stranded on EC2 with no capacity? Move it to
+            # SageMaker (memory/94); the next pass polls the new location.
+            if _fail_over_job(job):
+                continue
+
             # Neither output nor failure exists. Past the async platform caps
             # (1h processing + 6h queue TTL) it can never complete — fail out
             # instead of showing "Processing" forever.
@@ -1148,6 +1177,19 @@ def poll_annotate_jobs(user) -> int:
             code = e.response.get("Error", {}).get("Code", "")
             if code not in {"NoSuchKey", "404", "NotFound"}:
                 logger.warning("annotate poll error job %s: %s", job.pk, e)
+                continue
+            # Stranded on EC2 with no capacity: move it to SageMaker (memory/94).
+            try:
+                moved = gpu_transport.fail_over_if_due(ann.get("gpu"))
+            except Exception as fe:  # noqa: BLE001
+                logger.warning("annotate failover error job %s: %s", job.pk, fe)
+                moved = None
+            if moved is not None:
+                ann["gpu"] = moved.record
+                if moved.output_uri:
+                    ann["output_uri"] = moved.output_uri
+                cfg = dict(job.config or {}); cfg["annotate"] = ann
+                Job.objects.filter(pk=job.pk).update(config=cfg)
                 continue
             # Not ready — give up after 1h (annotate is minutes of work).
             started = ann.get("started_at")
@@ -1230,6 +1272,13 @@ def _poll_chunked_job(job, s3, age) -> int:
             except ClientError as e:
                 if e.response.get("Error", {}).get("Code", "") not in {"NoSuchKey", "404", "NotFound"}:
                     raise
+        # Stranded on EC2 with no capacity: this chunk moves to SageMaker.
+        moved = gpu_transport.fail_over_if_due(ch.get("gpu"))
+        if moved is not None:
+            ch["gpu"] = moved.record
+            if moved.output_uri:
+                ch["output_uri"], ch["failure_uri"] = moved.output_uri, moved.failure_uri
+            changed = True
     if changed:
         Job.objects.filter(pk=job.pk).update(config=cfg)
 
@@ -2023,8 +2072,11 @@ class GenerateAnnotatedVideoView(LoginRequiredMixin, View):
             "render_spec_path": spec_key,
         }
         try:
-            input_uri = _put_inference_payload(annotate_job_id, payload)
-            output_uri, _failure_uri = _invoke_endpoint_async(annotate_job_id, input_uri)
+            sent = gpu_transport.send(
+                annotate_job_id, payload, settings.SAGEMAKER_ENDPOINT_NAME,
+                lambda: _invoke_endpoint_async(
+                    annotate_job_id, _put_inference_payload(annotate_job_id, payload)))
+            output_uri = sent.output_uri
         except Exception as e:
             logger.exception("annotate spawn failed for job %s", pk)
             messages.error(request, f"Could not start annotation: {e}")
@@ -2032,7 +2084,7 @@ class GenerateAnnotatedVideoView(LoginRequiredMixin, View):
 
         cfg = dict(job.config or {})
         cfg["annotate"] = {"status": "processing", "output_uri": output_uri,
-                           "started_at": timezone.now().isoformat()}
+                           "started_at": timezone.now().isoformat(), "gpu": sent.record}
         Job.objects.filter(pk=pk).update(config=cfg)
         messages.info(request, "Rendering the annotated video — this runs in the "
                                "background; refresh in a couple of minutes.")

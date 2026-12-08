@@ -958,6 +958,11 @@ if deploy_service:
         #   pulumi config set sampling-backend sagemaker && pulumi up
         # only after the endpoint runs an image with the sample_label task.
         "SAMPLING_BACKEND": config.get("sampling-backend") or "local",
+        # GPU requests on EC2 via AWS Batch, SageMaker as failover (memory/94).
+        # "ec2_batch" only once infra/aws-gpu-batch is up on an image with
+        # batch_worker.py:  pulumi config set gpu-primary-backend ec2_batch && pulumi up
+        "GPU_PRIMARY_BACKEND": config.get("gpu-primary-backend") or "sagemaker",
+        "GPU_FAILOVER_AFTER_MIN": config.get("gpu-failover-after-min") or "15",
         # Raw footage retention (apps/videos/retention.py). Starts as a dry run
         # that only reports on /platform/; once the numbers look right:
         #   pulumi config set raw-footage-deletion on && pulumi up

@@ -275,19 +275,29 @@ def _invoke(batch, clips) -> None:
             payload["custom_bee_model_path"] = params["model_key"]
     region = getattr(settings, "AWS_REGION", "us-east-1")
     cfg = Config(connect_timeout=10, read_timeout=30, retries={"max_attempts": 2})
-    key = f"sampling/{batch.batch_id}.json"
-    boto3.client("s3", region_name=region, config=cfg).put_object(
-        Bucket=settings.SAGEMAKER_INPUT_BUCKET, Key=key,
-        Body=json.dumps(payload).encode("utf-8"), ContentType="application/json")
-    resp = boto3.client("sagemaker-runtime", region_name=region, config=cfg).invoke_endpoint_async(
-        EndpointName=settings.SAGEMAKER_SAM3_ENDPOINT_NAME,
-        InputLocation=f"s3://{settings.SAGEMAKER_INPUT_BUCKET}/{key}",
-        ContentType="application/json", InferenceId=batch.batch_id,
-        InvocationTimeoutSeconds=INVOCATION_TIMEOUT_S, RequestTTLSeconds=REQUEST_TTL_S)
-    out = resp["OutputLocation"]
+
+    def _invoke_sagemaker():
+        key = f"sampling/{batch.batch_id}.json"
+        boto3.client("s3", region_name=region, config=cfg).put_object(
+            Bucket=settings.SAGEMAKER_INPUT_BUCKET, Key=key,
+            Body=json.dumps(payload).encode("utf-8"), ContentType="application/json")
+        resp = boto3.client("sagemaker-runtime", region_name=region, config=cfg).invoke_endpoint_async(
+            EndpointName=settings.SAGEMAKER_SAM3_ENDPOINT_NAME,
+            InputLocation=f"s3://{settings.SAGEMAKER_INPUT_BUCKET}/{key}",
+            ContentType="application/json", InferenceId=batch.batch_id,
+            InvocationTimeoutSeconds=INVOCATION_TIMEOUT_S, RequestTTLSeconds=REQUEST_TTL_S)
+        out = resp["OutputLocation"]
+        return out, resp.get("FailureLocation") or out.replace(".out", ".failure")
+
+    from apps.analysis import gpu_transport
+    sent = gpu_transport.send(
+        batch.batch_id, payload, settings.SAGEMAKER_SAM3_ENDPOINT_NAME, _invoke_sagemaker,
+        sm_invoke={"InvocationTimeoutSeconds": INVOCATION_TIMEOUT_S,
+                   "RequestTTLSeconds": REQUEST_TTL_S})
     SamplingBatch.objects.filter(pk=batch.pk, status=SamplingBatch.Status.CLAIMED).update(
-        status=SamplingBatch.Status.INVOKED, invoked_at=timezone.now(), output_uri=out,
-        failure_uri=resp.get("FailureLocation") or out.replace(".out", ".failure"))
+        status=SamplingBatch.Status.INVOKED, invoked_at=timezone.now(),
+        output_uri=sent.output_uri, failure_uri=sent.failure_uri,
+        params={**params, "gpu": sent.record})
 
 
 def dispatch() -> int:
@@ -469,6 +479,26 @@ def _retry_or_fail(batch, reason: str) -> None:
         status=SamplingBatch.Status.FAILED, error=reason[:1000], finished_at=timezone.now())
 
 
+def _fail_over(batch) -> bool:
+    """Stranded on EC2 with no capacity: move the batch to the SAM 3 endpoint
+    (memory/94). True when its record changed."""
+    from apps.analysis import gpu_transport
+
+    params = batch.params or {}
+    try:
+        moved = gpu_transport.fail_over_if_due(params.get("gpu"))
+    except Exception:  # noqa: BLE001
+        logger.exception("sampling batch %s failover failed", batch.batch_id)
+        return False
+    if moved is None:
+        return False
+    upd = {"params": {**params, "gpu": moved.record}}
+    if moved.output_uri:
+        upd.update(output_uri=moved.output_uri, failure_uri=moved.failure_uri)
+    SamplingBatch.objects.filter(pk=batch.pk, status=SamplingBatch.Status.INVOKED).update(**upd)
+    return True
+
+
 def collect(limit: int = 20) -> int:
     """Write the results of finished batches. Idempotent; never raises."""
     import boto3
@@ -487,6 +517,8 @@ def collect(limit: int = 20) -> int:
                     or (_read(s3, batch.output_uri) if batch.output_uri else None))
             failure = None if body else (_read(s3, batch.failure_uri) if batch.failure_uri else None)
             if body is None and failure is None:
+                if _fail_over(batch):
+                    continue
                 if batch.invoked_at and timezone.now() - batch.invoked_at > NO_ANSWER_AFTER:
                     if SamplingBatch.objects.filter(pk=batch.pk, status=SamplingBatch.Status.INVOKED).update(
                             status=SamplingBatch.Status.COLLECTING):

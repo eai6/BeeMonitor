@@ -192,6 +192,10 @@ def _make_bucket(logical: str, purpose: str, expire_days: int) -> aws.s3.BucketV
 # Input + output are transient — request payloads and result JSON only.
 # The actual video bytes live in the web stack's `raw-videos` bucket;
 # the actual analysis outputs (CSVs, annotated videos) live in `processed`.
+#
+# Do NOT add an aws.s3.BucketNotification for the input bucket here: the
+# infra/aws-gpu-batch stack owns it (EventBridge delivery for batch-requests/,
+# memory/94), and S3 keeps only one notification configuration per bucket.
 input_bucket = _make_bucket("input-bucket", "input", expire_days=7)
 output_bucket = _make_bucket("output-bucket", "output", expire_days=7)
 
@@ -346,6 +350,23 @@ django_invoke_policy = aws.iam.Policy(
                 "Effect": "Allow",
                 "Action": ["s3:GetObject", "s3:ListBucket"],
                 "Resource": [arns[1], f"{arns[1]}/*"],
+            },
+            # EC2 Batch backend (memory/94): Django withdraws a request on
+            # failover or cancel, and claims a job's .started marker before
+            # moving it to SageMaker so a running job is never duplicated.
+            {
+                "Sid": "WithdrawBatchRequest",
+                "Effect": "Allow",
+                "Action": ["s3:DeleteObject"],
+                "Resource": f"{arns[0]}/batch-requests/*",
+            },
+            {
+                # Delete: a failover whose SageMaker invoke fails drops its
+                # claim and puts the request back on EC2.
+                "Sid": "ClaimBatchJob",
+                "Effect": "Allow",
+                "Action": ["s3:PutObject", "s3:DeleteObject"],
+                "Resource": f"{arns[1]}/batch-output/*.started",
             },
         ],
     })),

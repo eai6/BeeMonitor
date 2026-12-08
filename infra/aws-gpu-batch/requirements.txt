@@ -1,0 +1,2 @@
+pulumi>=3.130.0
+pulumi-aws>=7.0.0  # v7 argument names (batch.ComputeEnvironment name=)

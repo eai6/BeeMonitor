@@ -1445,13 +1445,16 @@ def spawn_preannotation_async(task_pk: int) -> None:
     _PREANNOT_POOL.submit(_spawn_preannotation, task_pk)
 
 
+class _PreannotCancelled(Exception):
+    """A cancel landed between the payload upload and the invoke."""
+
+
 def _spawn_preannotation(task_pk: int) -> None:
     """Fire the SageMaker async invocation for one PreAnnotationTask and store
     its output/failure S3 URIs. Durable: after this returns the reconciler can
     finalize the task even across a deploy. Runs in a bounded thread."""
     import django
     django.setup()
-    from urllib.parse import urlparse
     import boto3
     from botocore.config import Config
     from django.conf import settings
@@ -1522,33 +1525,49 @@ def _spawn_preannotation(task_pk: int) -> None:
             payload["custom_bee_model_path"] = task.custom_model_key
 
         cfg = Config(connect_timeout=10, read_timeout=30, retries={"max_attempts": 2})
-        s3 = boto3.client("s3", region_name=region, config=cfg)
-        smrt = boto3.client("sagemaker-runtime", region_name=region, config=cfg)
-        key = f"preannotate/{task.project_id}/{task_pk}-{labeler}.json"
-        s3.put_object(Bucket=in_bucket, Key=key,
-                      Body=json.dumps(payload).encode("utf-8"),
-                      ContentType="application/json")
-        # Last look before spending GPU money: the ingest + payload upload above
-        # can be slow, so re-check that a cancel didn't land meanwhile.
-        cur, cur_out = (PreAnnotationTask.objects.filter(pk=task_pk)
-                        .values_list("status", "output_uri").first() or (None, ""))
-        if not _unsent(cur, cur_out):
-            logger.info("pre-annotate task %s cancelled before invoke (status=%s)",
-                        task_pk, cur)
-            return
 
-        resp = smrt.invoke_endpoint_async(
-            EndpointName=endpoint,
-            InputLocation=f"s3://{in_bucket}/{key}",
-            ContentType="application/json",
-            InferenceId=f"preannot-{task_pk}",
-            # Default is 15 min; long videos need the platform max (1 h).
-            InvocationTimeoutSeconds=3600,
-        )
-        out = urlparse(resp["OutputLocation"])
-        fail_loc = resp.get("FailureLocation", "") or ""
-        if not fail_loc:
-            fail_loc = resp["OutputLocation"].replace(".out", ".failure")
+        def _still_wanted() -> bool:
+            # Last look before spending GPU money: the ingest + payload upload
+            # can be slow, so re-check that a cancel didn't land meanwhile.
+            cur, cur_out = (PreAnnotationTask.objects.filter(pk=task_pk)
+                            .values_list("status", "output_uri").first() or (None, ""))
+            if not _unsent(cur, cur_out):
+                logger.info("pre-annotate task %s cancelled before invoke (status=%s)",
+                            task_pk, cur)
+                return False
+            return True
+
+        def _invoke_sagemaker():
+            s3 = boto3.client("s3", region_name=region, config=cfg)
+            smrt = boto3.client("sagemaker-runtime", region_name=region, config=cfg)
+            key = f"preannotate/{task.project_id}/{task_pk}-{labeler}.json"
+            s3.put_object(Bucket=in_bucket, Key=key,
+                          Body=json.dumps(payload).encode("utf-8"),
+                          ContentType="application/json")
+            if not _still_wanted():
+                raise _PreannotCancelled()
+            resp = smrt.invoke_endpoint_async(
+                EndpointName=endpoint,
+                InputLocation=f"s3://{in_bucket}/{key}",
+                ContentType="application/json",
+                InferenceId=f"preannot-{task_pk}",
+                # Default is 15 min; long videos need the platform max (1 h).
+                InvocationTimeoutSeconds=3600,
+            )
+            fail_loc = resp.get("FailureLocation", "") or ""
+            if not fail_loc:
+                fail_loc = resp["OutputLocation"].replace(".out", ".failure")
+            return resp["OutputLocation"], fail_loc
+
+        from apps.analysis import gpu_transport
+        # On EC2 writing the request IS the send: look for a cancel first.
+        if gpu_transport.primary() == gpu_transport.EC2 and not _still_wanted():
+            return
+        try:
+            sent = gpu_transport.send(f"preannot-{task_pk}", payload, endpoint,
+                                      _invoke_sagemaker)
+        except _PreannotCancelled:
+            return
         # Guarded: only a still-QUEUED row advances to PROCESSING. If a cancel
         # won the race after the invoke, the row stays CANCELLED — the
         # reconciler only polls QUEUED/PROCESSING, so the GPU result is
@@ -1558,13 +1577,14 @@ def _spawn_preannotation(task_pk: int) -> None:
             status__in=[PreAnnotationTask.Status.QUEUED, PreAnnotationTask.Status.PROCESSING],
         ).update(
             status=PreAnnotationTask.Status.PROCESSING,
-            output_uri=resp["OutputLocation"], failure_uri=fail_loc,
+            output_uri=sent.output_uri, failure_uri=sent.failure_uri,
+            params={**(task.params or {}), "gpu": sent.record},
             started_at=timezone.now(),
             # The machine it runs on is what it is charged at (memory/58).
             instance_type=(quota.SAM3_INSTANCE if endpoint == settings.SAGEMAKER_SAM3_ENDPOINT_NAME
                            else quota.VIDEO_INSTANCE),
         )
-        logger.info("pre-annotate task %s invoked -> %s", task_pk, resp["OutputLocation"])
+        logger.info("pre-annotate task %s invoked -> %s", task_pk, sent.output_uri)
     except Exception as e:
         logger.exception("pre-annotate spawn failed for task %s", task_pk)
         # Guarded likewise: a cancelled task must not be re-marked FAILED.
@@ -1617,6 +1637,20 @@ def finalize_preannotation_task(task, s3) -> bool:
                 return True
             except ClientError:
                 pass
+        # Stranded on EC2 with no capacity: move it to SageMaker (memory/94).
+        from apps.analysis import gpu_transport
+        try:
+            moved = gpu_transport.fail_over_if_due((task.params or {}).get("gpu"))
+        except Exception as fe:  # noqa: BLE001
+            logger.warning("pre-annotate failover error task %s: %s", task.pk, fe)
+            moved = None
+        if moved is not None:
+            upd = {"params": {**(task.params or {}), "gpu": moved.record}}
+            if moved.output_uri:
+                upd.update(output_uri=moved.output_uri, failure_uri=moved.failure_uri)
+            PreAnnotationTask.objects.filter(
+                pk=task.pk, status=PreAnnotationTask.Status.PROCESSING).update(**upd)
+            return False
         age = timezone.now() - (task.started_at or task.created_at)
         if age > timedelta(hours=_PREANNOT_TIMEOUT_HOURS):
             PreAnnotationTask.objects.filter(pk=task.pk).update(

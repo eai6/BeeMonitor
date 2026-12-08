@@ -53,9 +53,11 @@ COPY src/beemonitor/ /opt/program/beemonitor/
 # The cloud package — CloudPipeline + S3StorageClient.
 COPY cloud/ /opt/program/cloud/
 
-# Serving code itself.
+# Serving code itself. batch_worker.py is the same handler run as an AWS Batch
+# queue worker on EC2 (memory/94): `python /opt/program/batch_worker.py`.
 COPY sagemaker_backend/serve.py \
      sagemaker_backend/inference.py \
+     sagemaker_backend/batch_worker.py \
      sagemaker_backend/render_overlay.py \
      sagemaker_backend/serve \
      /opt/program/
@@ -85,5 +87,6 @@ ENV HF_HUB_OFFLINE=1 \
     TRANSFORMERS_OFFLINE=1
 
 # SageMaker starts the container as `docker run <image> serve` — no
-# ENTRYPOINT, so the `serve` script on PATH runs.
+# ENTRYPOINT, so the `serve` script on PATH runs. The Batch job definition
+# overrides the command with `python /opt/program/batch_worker.py`.
 EXPOSE 8080

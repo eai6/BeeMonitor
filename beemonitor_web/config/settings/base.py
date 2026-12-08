@@ -203,6 +203,15 @@ SAGEMAKER_OUTPUT_BUCKET = os.environ.get("SAGEMAKER_OUTPUT_BUCKET", "")
 # Track this to the endpoint's real capacity; raise it when infra is scaled up.
 SAGEMAKER_MAX_CONCURRENT = int(os.environ.get("SAGEMAKER_MAX_CONCURRENT", "6"))
 
+# Where GPU requests run first (memory/94): "ec2_batch" puts them on the AWS
+# Batch queues (infra/aws-gpu-batch/), "sagemaker" invokes the endpoints as
+# before. With ec2_batch, a job its lane hasn't picked up after
+# GPU_FAILOVER_AFTER_MIN (and whose lane has shown no worker for that long)
+# moves to the matching SageMaker endpoint, once.
+GPU_PRIMARY_BACKEND = os.environ.get("GPU_PRIMARY_BACKEND", "sagemaker").strip().lower()
+GPU_FAILOVER_AFTER_MIN = int(os.environ.get("GPU_FAILOVER_AFTER_MIN", "15"))
+GPU_BATCH_REQUEST_PREFIX = os.environ.get("GPU_BATCH_REQUEST_PREFIX", "batch-requests/")
+
 # Frame sampling: "local" samples in the web process (dev, tests); "sagemaker"
 # sends clips in batches to the SAM 3 endpoint, which samples and pre-labels in
 # one pass (memory/38). Set on App Runner via infra/aws env_vars.

@@ -1,0 +1,12 @@
+name: beemonitor-gpu-batch
+runtime:
+  name: python
+  options:
+    # Reuses the SageMaker project's virtualenv (same pulumi + pulumi-aws).
+    virtualenv: ../aws-sagemaker/venv
+description: >
+  BeeMonitor GPU jobs on plain EC2 via AWS Batch, one lane per SageMaker
+  endpoint (main, sam3): a request queue, a multi-type GPU compute environment
+  that scales to zero, and a scaler Lambda. SageMaker stays as the failover.
+  Separate from infra/aws-sagemaker so that stack is never touched.
+  See memory/94_gpu_ec2_batch.md.

@@ -41,7 +41,7 @@ def _enabled() -> bool:
 
 def dispatch() -> int:
     """Send clips waiting for conversion. Returns how many were sent."""
-    from apps.analysis import views as analysis_views
+    from apps.analysis import gpu_transport, views as analysis_views
     from .models import Video
 
     if not _enabled():
@@ -56,14 +56,17 @@ def dispatch() -> int:
                    "video_blob_path": video.storage_key, "output_key": out_key}
         attempts = int((video.metadata or {}).get("transcode_attempts", 0)) + 1
         try:
-            input_uri = analysis_views._put_inference_payload(inference_id, payload)
-            _out, failure_uri = analysis_views._invoke_endpoint_async(inference_id, input_uri)
+            req = gpu_transport.send(
+                inference_id, payload, settings.SAGEMAKER_ENDPOINT_NAME,
+                lambda: analysis_views._invoke_endpoint_async(
+                    inference_id, analysis_views._put_inference_payload(inference_id, payload)))
         except Exception:
             logger.exception("transcode dispatch failed for video %s", video.pk)
             continue
         video.metadata = {**(video.metadata or {}), "transcode_attempts": attempts,
                           "transcode": {"state": "invoked", "output_key": out_key,
-                                        "failure_uri": failure_uri,
+                                        "failure_uri": req.failure_uri,
+                                        "gpu": req.record,
                                         "at": timezone.now().isoformat()}}
         video.save(update_fields=["metadata"])
         sent += 1
@@ -102,6 +105,8 @@ def collect() -> int:
             finished += 1
             continue
         failed = _failure_recorded(s3, state.get("failure_uri"))
+        if not failed and _fail_over(video, meta, state):
+            continue
         sent_at = parse_datetime(state.get("at") or "")
         timed_out = sent_at is not None and timezone.now() - sent_at > GIVE_UP_AFTER
         if failed or timed_out:
@@ -113,6 +118,26 @@ def collect() -> int:
             video.metadata = meta
             video.save(update_fields=["metadata"])
     return finished
+
+
+def _fail_over(video, meta, state) -> bool:
+    """Stranded on EC2 with no capacity: move it to SageMaker (memory/94).
+    True when the clip's record changed."""
+    from apps.analysis import gpu_transport
+
+    try:
+        moved = gpu_transport.fail_over_if_due(state.get("gpu"))
+    except Exception:  # noqa: BLE001
+        logger.exception("transcode failover failed for video %s", video.pk)
+        return False
+    if moved is None:
+        return False
+    state = {**state, "gpu": moved.record}
+    if moved.output_uri:
+        state["failure_uri"] = moved.failure_uri
+    video.metadata = {**meta, "transcode": state}
+    video.save(update_fields=["metadata"])
+    return True
 
 
 def _failure_recorded(s3, failure_uri) -> bool:
