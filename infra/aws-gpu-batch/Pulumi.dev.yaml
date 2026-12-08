@@ -4,7 +4,7 @@ config:
   # MUST equal beemonitor-sagemaker:image-tag (infra/aws-sagemaker/Pulumi.dev.yaml)
   # so a job runs the same code on either backend, and must be a build that
   # contains sagemaker_backend/batch_worker.py. Bump both together.
-  beemonitor-gpu-batch:image-tag: SET-AFTER-CI-BUILD
+  beemonitor-gpu-batch:image-tag: 0925075ec32553da14c67585f19a469edc1cebe7
   # One GPU worker per job; the scaler starts at most this many per lane.
   beemonitor-gpu-batch:main-max-workers: "4"
   beemonitor-gpu-batch:sam3-max-workers: "4"
