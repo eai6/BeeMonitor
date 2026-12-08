@@ -1,7 +1,10 @@
 # 94 · GPU jobs on EC2 via AWS Batch, SageMaker as failover
 
-Status (2026-12-08): **Phases 1–3 built**, not yet deployed. Phase 4 (flip
-and measure) needs the deploy runbook at the end of this note.
+Status (2026-12-08): **live.** Image 0925075 on both endpoints and both lanes;
+gpu-batch stack up; smoke test passed on both lanes (~5 min request → result
+incl. cold start; sam3 got a g6.2xlarge, main a g4dn.xlarge; both idled out);
+web flipped to `ec2_batch` at ~14:38 ET. Still to do from Phase 4: one real
+10-min clip per lane, then 5–10 clips (scaling, idle exit, no false failovers).
 - Phase 1: `sagemaker_backend/batch_worker.py`, COPY in `Dockerfile.gpu`,
   `cloud/tests/test_batch_worker.py`.
 - Phase 2: `infra/aws-gpu-batch/` (both lanes, scaler Lambda).
