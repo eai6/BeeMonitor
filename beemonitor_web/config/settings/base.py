@@ -210,6 +210,9 @@ SAGEMAKER_MAX_CONCURRENT = int(os.environ.get("SAGEMAKER_MAX_CONCURRENT", "6"))
 # moves to the matching SageMaker endpoint, once.
 GPU_PRIMARY_BACKEND = os.environ.get("GPU_PRIMARY_BACKEND", "sagemaker").strip().lower()
 GPU_FAILOVER_AFTER_MIN = int(os.environ.get("GPU_FAILOVER_AFTER_MIN", "15"))
+# With ec2_batch, GPU jobs in flight at once (SAGEMAKER_MAX_CONCURRENT stays
+# the cap on SageMaker). They queue in SQS for the lanes' workers.
+GPU_EC2_MAX_IN_FLIGHT = int(os.environ.get("GPU_EC2_MAX_IN_FLIGHT", "32"))
 GPU_BATCH_REQUEST_PREFIX = os.environ.get("GPU_BATCH_REQUEST_PREFIX", "batch-requests/")
 
 # Frame sampling: "local" samples in the web process (dev, tests); "sagemaker"

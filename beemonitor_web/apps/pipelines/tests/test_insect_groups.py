@@ -395,16 +395,16 @@ class ApplyToBatchTests(FilterBase):
         self.pipeline.steps = self._steps_with_species({"model": "beemachine"})
         self.pipeline.save()
         self.client.force_login(self.user)
-        with mock.patch("apps.pipelines.engine.start_run") as start, \
+        with mock.patch("apps.pipelines.engine.advance_run") as start, \
                 mock.patch("apps.analysis.views._drain_queue"):
             res = self.client.post(reverse("pipelines:batch_apply_groups", args=[batch]),
                                    {"which": "picked", "run": [runs[0].pk]})
         self.assertEqual(res.status_code, 302)
         self.assertEqual(start.call_count, 1)
-        run, kwargs = start.call_args[0][0], start.call_args[1]
-        self.assertEqual(run.pk, runs[0].pk)
-        self.assertEqual(kwargs["steps"][-1]["config"]["model"], "beemachine")
-        self.assertEqual(kwargs["steps"][0]["config"]["video_id"], str(self.video.pk))
+        self.assertEqual(start.call_args[0][0], runs[0].pk)
+        steps = PipelineRun.objects.get(pk=runs[0].pk).steps
+        self.assertEqual(steps[-1]["config"]["model"], "beemachine")
+        self.assertEqual(steps[0]["config"]["video_id"], str(self.video.pk))
         self.assertTrue(PipelineRun.objects.get(pk=runs[0].pk).rerun_votes)
         self.assertFalse(PipelineRun.objects.get(pk=runs[1].pk).rerun_votes)
         self.assertEqual(PipelineRun.objects.filter(batch_id=batch).count(), 2)  # no new runs

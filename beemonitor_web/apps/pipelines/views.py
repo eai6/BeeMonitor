@@ -1752,9 +1752,11 @@ def batch_apply_groups(request, batch_id):
             messages.error(request, f"Not started: {e.message}")
             return redirect("pipelines:batch_detail", batch_id=batch_id)
         messages.success(request, f"Running {rerun} clip{'s' if rerun != 1 else ''} again on the "
-                                  "GPU with the pipeline as it is now, in this batch. Their "
-                                  "review votes move to the matching new events when each "
-                                  "finishes.")
+                                  "GPU with the pipeline as it is now, in this batch"
+                                  + (": they start over the next few minutes, a few at a time"
+                                     if rerun > regroup.RERUN_NOW else "")
+                                  + ". Their review votes move to the matching new events "
+                                  "when each finishes.")
         if not web:
             return redirect("pipelines:batch_detail", batch_id=batch_id)
         only = [r.pk for r in web]

@@ -103,6 +103,15 @@ def spawn_gpu_job_async(job_pk: int) -> None:
     _SPAWN_POOL.submit(_spawn_gpu_job, job_pk)
 
 
+def gpu_in_flight_cap() -> int:
+    """How many GPU jobs may be in flight at once. SageMaker async throttles
+    past ~6; EC2 Batch requests wait in SQS for the lane's workers, so many
+    more can be out without harm (memory/94)."""
+    if getattr(settings, "GPU_PRIMARY_BACKEND", "sagemaker") == "ec2_batch":
+        return getattr(settings, "GPU_EC2_MAX_IN_FLIGHT", 32)
+    return getattr(settings, "SAGEMAKER_MAX_CONCURRENT", 6)
+
+
 def _drain_queue() -> int:
     """Promote QUEUED GPU jobs to PROCESSING (spawn them) while under the global
     SageMaker concurrency cap, oldest first. Jobs are created QUEUED and drained
@@ -115,7 +124,7 @@ def _drain_queue() -> int:
     Best-effort; callers wrap request-path calls in try/except.
     """
     from django.utils import timezone
-    cap = getattr(settings, "SAGEMAKER_MAX_CONCURRENT", 6)
+    cap = gpu_in_flight_cap()
     active = Job.objects.filter(status=Job.Status.PROCESSING).count()
     slots = max(0, cap - active)
     if slots <= 0:
@@ -273,7 +282,9 @@ def _spawn_gpu_job(job_pk: int) -> None:
             Job.objects.filter(pk=job_pk).update(modal_call_id=modal_call_id, config=job.config)
         else:
             Job.objects.filter(pk=job_pk).update(modal_call_id=modal_call_id)
-        logger.info("Job %s spawned on SageMaker: %s", job_pk, modal_call_id)
+        logger.info("Job %s spawned on %s: %s", job_pk,
+                    "EC2 Batch" if gpu_transport.primary() == gpu_transport.EC2 else "SageMaker",
+                    modal_call_id)
 
     except Exception as e:
         Job.objects.filter(pk=job_pk).update(status="failed", error_message=str(e))

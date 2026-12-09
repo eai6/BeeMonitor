@@ -14,6 +14,8 @@ from __future__ import annotations
 import json
 import logging
 
+from django.utils import timezone
+
 logger = logging.getLogger(__name__)
 
 SCOPES = ("track", "name", "genus", "family")
@@ -369,6 +371,37 @@ def _window_of(steps):
     return None
 
 
+# Clips Update starts in its own request; the reconciler starts the rest.
+RERUN_NOW = 20
+
+
+def mark_for_rerun(plans):
+    """Reset these runs to run again with ``steps``: every step pending, no
+    results, as ``engine.start_run`` leaves a run just before advancing it.
+    ``plans`` is ``[(run_pk, steps), ...]``. A few queries per 500 runs, so a
+    batch of thousands is marked in seconds and nothing is lost to a restart."""
+    from . import listing, runsummary
+    from .aggregate import run_job_id
+    from .models import PipelineRun
+
+    now = timezone.now()
+    rows = []
+    for pk, steps in plans:
+        run = PipelineRun(pk=pk, steps=steps, context={}, fresh=False, rerun_votes=True,
+                          status=PipelineRun.Status.RUNNING, started_at=now,
+                          step_status={s["id"]: PipelineRun.STEP_PENDING
+                                       for s in steps if s.get("id")})
+        run.gpu_job_id = run_job_id(run)
+        run.summary = runsummary.build({})
+        run.listing = listing.build(run)
+        run.results_at = now
+        rows.append(run)
+    PipelineRun.objects.bulk_update(
+        rows, ["steps", "step_status", "context", "status", "started_at", "fresh",
+               "rerun_votes", "gpu_job_id", "summary", "listing", "results_at"],
+        batch_size=500)
+
+
 def rerun_on_gpu(runs, pipeline, user) -> int:
     """Run these finished clips again with the pipeline as it is now, in place
     (memory/76): same run, same batch, same part of the clip; the GPU steps
@@ -394,10 +427,16 @@ def rerun_on_gpu(runs, pipeline, user) -> int:
         plans.append((run, steps, video))
     quota.check(user, [w for _r, steps, video in plans
                        for w in quota.pipeline_work(steps, [video])])
-    for run, steps, _video in plans:
-        type(run).objects.filter(pk=run.pk).update(rerun_votes=True)
-        full = type(run).objects.get(pk=run.pk)       # not a slim copy: it is saved
-        engine.start_run(full, steps=steps, checked=True)
+    mark_for_rerun([(run.pk, steps) for run, steps, _video in plans])
+    # A few start now; the rest are started by the reconciler, which advances
+    # any run with steps pending and none running (engine.reconcile_user_runs).
+    # Starting thousands here ran for hours inside one request and stopped
+    # wherever a deploy or restart cut it off.
+    for run, _steps, _video in plans[:RERUN_NOW]:
+        try:
+            engine.advance_run(run.pk, skip_locked=True)
+        except Exception:  # noqa: BLE001 - the reconciler starts it anyway
+            logger.exception("rerun: could not start run %s", run.pk)
     if plans:
         try:
             from apps.analysis.views import _drain_queue
