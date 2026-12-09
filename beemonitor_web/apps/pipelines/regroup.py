@@ -622,8 +622,9 @@ def pipeline_changes(run, pipeline, retracks=True) -> dict:
             web.append({"step": "Reference", "field": "Tubes", "before": "",
                          "after": "numbered as the node says now (rows and columns)"})
     if _sampled_refs_numbered_by_top_edge(run):
-        web.append({"step": "Detect", "field": "Reference numbers", "before": "top edge",
-                    "after": "rows, then left to right"})
+        web.append({"step": "Detect", "field": "References", "before": "",
+                    "after": "numbered in rows, left to right; objects seen on only a "
+                             "frame or two left out"})
     # One line for the tubes: re-tracking for them says it all.
     tubes = [c for c in web if c["step"] == "Reference" and c["field"] == "Tubes"]
     if len(tubes) > 1:
@@ -631,10 +632,11 @@ def pipeline_changes(run, pipeline, retracks=True) -> dict:
     return {"web": web, "gpu": gpu}
 
 
-# Sampled Detect references were numbered by top edge before this; from it,
-# in reading order (ops.count_distinct_objects). Set past the deploy: a clip
-# counted after it and flagged anyway only recounts to the same numbers.
-SAMPLED_READING_ORDER_SINCE = datetime(2026, 12, 9, 8, 0, tzinfo=dt_timezone.utc)
+# Sampled Detect references (ops.count_distinct_objects) changed: numbered in
+# reading order (2026-12-09 morning), then objects seen on a frame or two left
+# out (afternoon). A clip counted before this is recounted on Update. Set past
+# the deploy: a clip counted after it and flagged anyway recounts to the same.
+SAMPLED_READING_ORDER_SINCE = datetime(2026, 12, 9, 22, 0, tzinfo=dt_timezone.utc)
 
 
 def _sampled_refs_numbered_by_top_edge(run) -> bool:

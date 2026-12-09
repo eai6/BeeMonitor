@@ -13,6 +13,7 @@ Job summary. See ``memory/23_pipeline_builder_port_design.md`` §Phasing (Phase 
 """
 
 import logging
+import math
 
 logger = logging.getLogger(__name__)
 
@@ -1040,6 +1041,18 @@ def _sampled_shapes(frames, label=""):
     return out
 
 
+# An object must be seen on this share of the sampled frames (and on at least
+# two, from 4 frames up) to count.
+MIN_SEEN_SHARE = 0.2
+
+
+def min_sightings(n_frames) -> int:
+    """Frames a static object must be seen on, of ``n_frames`` sampled."""
+    if n_frames < 4:
+        return 1
+    return max(2, math.ceil(MIN_SEEN_SHARE * n_frames))
+
+
 def count_distinct_objects(frames, label="", iou_threshold=0.5):
     """Count physically distinct objects across sampled frames.
 
@@ -1071,6 +1084,12 @@ def count_distinct_objects(frames, label="", iou_threshold=0.5):
                 break
         else:
             clusters.append({"box": box, "hits": 1, "confidence": conf, "points": points})
+
+    # A static object is seen on most frames; one seen on a frame or two is a
+    # false detection, or the camera shifting for a moment (a 17-frame clip
+    # gave its 4 bowls 11-15 times and 11 phantoms once or twice).
+    need = min_sightings(len(frames or []))
+    clusters = [c for c in clusters if c["hits"] >= need]
 
     # Numbered in reading order: rows top to bottom (centres within half a
     # box's height share a row), then left to right — as the Reference node's

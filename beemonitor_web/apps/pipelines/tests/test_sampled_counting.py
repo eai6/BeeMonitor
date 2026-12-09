@@ -270,3 +270,18 @@ class ReferenceNumbersChangeTests(SimpleTestCase):
         unwired = [self.STEPS[0], {**self.STEPS[1], "inputs": {}}]
         self.assertFalse(regroup._sampled_refs_numbered_by_top_edge(self._run(old, every)))
         self.assertFalse(regroup._sampled_refs_numbered_by_top_edge(self._run(old, unwired)))
+
+
+class PhantomObjectTests(SimpleTestCase):
+    """An object seen on a frame or two isn't a static one: a false detection,
+    or the camera shifting for a moment. It is left out of the references."""
+
+    def test_a_camera_shift_on_two_frames_adds_no_references(self):
+        bowls = [box(100, 100, 200, 200, "flower"), box(400, 100, 200, 200, "flower")]
+        shifted = [box(250, 300, 200, 200, "flower"), box(600, 300, 200, 200, "flower")]
+        frames = [frame(i, shifted if i in (3, 7) else bowls) for i in range(17)]
+        rows = ops.count_distinct_objects(frames, "flower")["rows"]
+        self.assertEqual([(r["object"], r["x1"]) for r in rows], [(1, 100), (2, 400)])
+
+    def test_how_many_frames_an_object_needs(self):
+        self.assertEqual([ops.min_sightings(n) for n in (1, 3, 4, 10, 17, 20)], [1, 1, 2, 2, 4, 4])
