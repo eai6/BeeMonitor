@@ -1916,6 +1916,13 @@ def results_context(request, job, run_param, ctx, share=None):
     ctx["can_review_interactions"] = may_review and "interactions" in ctx["measured"]
     ctx["review_counts"] = (event_review.event_review_counts(review_run)
                             if review_run and "events" in ctx["measured"] else None)
+    ctx["interaction_review_counts"] = None
+    if review_run and "interactions" in ctx["measured"]:
+        from apps.pipelines import interaction_review
+        try:
+            ctx["interaction_review_counts"] = interaction_review.counts(review_run)
+        except Exception:  # noqa: BLE001 - the tile shows the count without them
+            logger.exception("interaction review counts for job %s", job.pk)
     from apps.pipelines import period
     ctx["has_trips"] = bool(review_run and period.has_trips(review_run.pipeline))
 
@@ -1959,7 +1966,8 @@ def results_context(request, job, run_param, ctx, share=None):
          "review": ctx.get("review_counts")},
         {"label": "Interactions", "value": _count("interactions", "interactions_data"),
          "color": "text-purple-600",
-         "hint": "" if "interactions" in measured else "No Interactions step in this pipeline"},
+         "hint": "" if "interactions" in measured else "No Interactions step in this pipeline",
+         "review": ctx.get("interaction_review_counts")},
     ]
     if job.video.duration_seconds:
         # Part of a clip (memory/53): the length analysed, of the whole.

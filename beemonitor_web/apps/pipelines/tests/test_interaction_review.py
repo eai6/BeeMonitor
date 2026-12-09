@@ -264,6 +264,14 @@ class InteractionsOnlyPipelineTests(_Clip):
         self.assertNotIn("data-review-url=", html)
         self.assertNotIn("<button type=\"button\" data-rv-done", html)
 
+    def test_the_interactions_tile_counts_the_calls(self):
+        self.call(self.owner, "rejected", reason="wrong track")
+        self.client.force_login(self.owner)
+        r = self.client.get(reverse("analysis:results", args=[self.job.pk]))
+        tile = next(t for t in r.context["stat_tiles"] if t["label"] == "Interactions")
+        self.assertEqual((tile["review"]["reviewed"], tile["review"]["rejected"]), (1, 1))
+        self.assertContains(r, "1 reviewed")
+
     def test_not_for_someone_who_cannot_review(self):
         BatchMember.objects.create(batch_id=self.batch, user=self.maria,
                                    role=BatchMember.Role.VIEWER, created_by=self.owner)
