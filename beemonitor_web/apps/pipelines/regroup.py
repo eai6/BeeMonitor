@@ -515,8 +515,10 @@ def pipeline_changes(run, pipeline, retracks=True) -> dict:
         if bt.startswith("input.") or bt == "analyze.trips":
             continue
         if step is None or step.get("block_type") != bt:
+            what = (src.get("config") or {}).get("label") if bt == "detect.objects" else None
             (gpu if block.get("backend") == "gpu" else web).append(
-                {"step": name, "field": "", "before": "", "after": "added"})
+                {"step": name, "field": "", "before": "",
+                 "after": f"added, finds {_label(bt, 'label', what)}" if what else "added"})
             continue
         before, after = _effective(bt, step.get("config")), _effective(bt, src.get("config"))
         for key in after:

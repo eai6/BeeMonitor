@@ -14,7 +14,7 @@
       {% endif %}
       {% if changes.gpu %}
       <p class="text-sm text-yellow-800">Needs the GPU again:
-        {% for c in changes.gpu %}{{ c.step }}{% if c.field %} · {{ c.field }}{% endif %}{% if c.before %} ({{ c.before }} → {{ c.after }}){% endif %}{% if not forloop.last %}; {% endif %}{% endfor %}{% if gpu_hours_per_clip %} (about {{ gpu_hours_per_clip|floatformat:2 }} GPU-hours a clip){% endif %}.</p>
+        {% for c in changes.gpu %}{{ c.step }}{% if c.field %} · {{ c.field }}{% endif %}{% if c.before %} ({{ c.before }} → {{ c.after }}){% elif c.after %} ({{ c.after }}){% endif %}{% if not forloop.last %}; {% endif %}{% endfor %}{% if gpu_hours_per_clip %} (about {{ gpu_hours_per_clip|floatformat:2 }} GPU-hours a clip){% endif %}.</p>
       {% endif %}
       {% endif %}
       {% if update_status.not_replayable %}
