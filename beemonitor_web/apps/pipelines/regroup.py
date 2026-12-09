@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import logging
+from datetime import datetime, timezone as dt_timezone
 
 from django.utils import timezone
 
@@ -620,11 +621,33 @@ def pipeline_changes(run, pipeline, retracks=True) -> dict:
                 and _numbered_the_old_way(run):
             web.append({"step": "Reference", "field": "Tubes", "before": "",
                          "after": "numbered as the node says now (rows and columns)"})
+    if _sampled_refs_numbered_by_top_edge(run):
+        web.append({"step": "Detect", "field": "Reference numbers", "before": "top edge",
+                    "after": "rows, then left to right"})
     # One line for the tubes: re-tracking for them says it all.
     tubes = [c for c in web if c["step"] == "Reference" and c["field"] == "Tubes"]
     if len(tubes) > 1:
         web.remove(next(c for c in tubes if "tracked again" not in c["after"]))
     return {"web": web, "gpu": gpu}
+
+
+# Sampled Detect references were numbered by top edge before this; from it,
+# in reading order (ops.count_distinct_objects). Set past the deploy: a clip
+# counted after it and flagged anyway only recounts to the same numbers.
+SAMPLED_READING_ORDER_SINCE = datetime(2026, 12, 9, 8, 0, tzinfo=dt_timezone.utc)
+
+
+def _sampled_refs_numbered_by_top_edge(run) -> bool:
+    """The run counted against a sampled Detect node's references (flowers,
+    flags) before they were numbered in reading order. A recount renumbers
+    them from its saved frames, no GPU."""
+    done = run.__dict__.get("completed_at")
+    if done is None or done >= SAMPLED_READING_ORDER_SINCE:
+        return False
+    steps = run.steps or []
+    wired = {(s.get("inputs") or {}).get("rois") for s in steps}
+    return any(s.get("block_type") == "detect.objects" and s.get("id") in wired
+               and (s.get("config") or {}).get("analyse") == "sampled" for s in steps)
 
 
 def _numbered_the_old_way(run) -> bool:
@@ -649,7 +672,7 @@ def quick_changes(batch_id, pipeline) -> dict | None:
     from .models import PipelineRun
 
     runs = (PipelineRun.objects.filter(batch_id=batch_id, status=PipelineRun.Status.COMPLETED)
-            .order_by("-completed_at").only("pk", "steps", "status", "listing")[:QUICK_SAMPLE])
+            .order_by("-completed_at").only("pk", "steps", "status", "listing", "completed_at")[:QUICK_SAMPLE])
     for run in runs:
         changes = pipeline_changes(run, pipeline, retracks=False)
         if changes["web"] or changes["gpu"]:

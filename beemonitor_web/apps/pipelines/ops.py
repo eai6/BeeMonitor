@@ -1072,8 +1072,15 @@ def count_distinct_objects(frames, label="", iou_threshold=0.5):
         else:
             clusters.append({"box": box, "hits": 1, "confidence": conf, "points": points})
 
+    # Numbered in reading order: rows top to bottom (centres within half a
+    # box's height share a row), then left to right — as the Reference node's
+    # "As found" numbers tubes. By top edge alone, two flowers side by side
+    # swapped numbers between clips on a few pixels.
+    from beemonitor.references.arrange import reading_order
+    ordered = [clusters[int(b[4])] for b in reading_order(
+        [[*c["box"], i] for i, c in enumerate(clusters)])]
     rows = []
-    for i, c in enumerate(sorted(clusters, key=lambda c: (c["box"][1], c["box"][0])), 1):
+    for i, c in enumerate(ordered, 1):
         x1, y1, x2, y2 = c["box"]
         rows.append({
             "object": i,

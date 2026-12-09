@@ -227,3 +227,46 @@ class SampledAnalyzerTests(ExecutorTestCase):
 
         self.assertEqual(out["rows"], [])
         self.assertIn("Sampled frames", out["note"])
+
+
+class ReadingOrderTests(SimpleTestCase):
+    """Flowers are numbered in rows, top to bottom, then left to right: two
+    side by side keep their numbers when one's top edge sits a little higher."""
+
+    def test_a_row_reads_left_to_right_whatever_its_top_edges(self):
+        # The flower frame of 2026-12-09: one high on the right, then two rows
+        # of two; in each row the right-hand flower's top is a few px higher.
+        flowers = [box(1480, 290, 60, 80, "flower"),
+                   box(600, 470, 130, 140, "flower"), box(340, 505, 130, 120, "flower"),
+                   box(630, 630, 150, 130, "flower"), box(355, 670, 150, 130, "flower")]
+        rows = ops.count_distinct_objects([frame(0, flowers)], "flower")["rows"]
+        self.assertEqual([(r["object"], r["x1"]) for r in rows],
+                         [(1, 1480), (2, 340), (3, 600), (4, 355), (5, 630)])
+
+
+class ReferenceNumbersChangeTests(SimpleTestCase):
+    STEPS = [{"id": "d", "block_type": "detect.objects", "config": {"analyse": "sampled"}},
+             {"id": "i", "block_type": "analyze.interactions", "inputs": {"rois": "d"}}]
+
+    def _run(self, done, steps=None):
+        from types import SimpleNamespace
+        return SimpleNamespace(steps=steps or self.STEPS, completed_at=done)
+
+    def test_a_clip_counted_before_the_change_is_recounted(self):
+        from datetime import timedelta
+
+        from apps.pipelines import regroup
+        since = regroup.SAMPLED_READING_ORDER_SINCE
+        self.assertTrue(regroup._sampled_refs_numbered_by_top_edge(self._run(since - timedelta(hours=1))))
+        self.assertFalse(regroup._sampled_refs_numbered_by_top_edge(self._run(since)))
+        self.assertFalse(regroup._sampled_refs_numbered_by_top_edge(self._run(None)))
+
+    def test_only_a_sampled_detect_used_as_the_reference(self):
+        from datetime import timedelta
+
+        from apps.pipelines import regroup
+        old = regroup.SAMPLED_READING_ORDER_SINCE - timedelta(days=1)
+        every = [{**self.STEPS[0], "config": {"analyse": "every_frame"}}, self.STEPS[1]]
+        unwired = [self.STEPS[0], {**self.STEPS[1], "inputs": {}}]
+        self.assertFalse(regroup._sampled_refs_numbered_by_top_edge(self._run(old, every)))
+        self.assertFalse(regroup._sampled_refs_numbered_by_top_edge(self._run(old, unwired)))
