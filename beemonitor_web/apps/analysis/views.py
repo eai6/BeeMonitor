@@ -2047,6 +2047,15 @@ class GenerateAnnotatedVideoView(LoginRequiredMixin, View):
         # Rendering costs GPU money — owner or device MANAGER only.
         job = get_object_or_404(Job.objects.for_viewer(request.user), pk=pk,
                                 video__in=Video.manageable(request.user))
+        # The run the page was opened from (memory/62): a re-run re-uses the
+        # clip's GPU job, so without it the render read another run's references.
+        from django.urls import reverse
+        from apps.pipelines.executors import pin_run
+        pinned = pin_run(job, request.GET.get("run"))
+        run_q = f"?run={pinned.pk}" if pinned else ""
+
+        def back():
+            return redirect(reverse("analysis:results", args=[pk]) + run_q)
         try:
             result = job.result
         except JobResult.DoesNotExist:
@@ -2054,7 +2063,7 @@ class GenerateAnnotatedVideoView(LoginRequiredMixin, View):
         tracking_path = getattr(result, "tracking_csv_path", "") if result else ""
         if not tracking_path:
             messages.warning(request, "This job has no tracking data to annotate.")
-            return redirect("analysis:results", pk=pk)
+            return back()
 
         from apps.accounts import quota
         try:
@@ -2062,7 +2071,7 @@ class GenerateAnnotatedVideoView(LoginRequiredMixin, View):
                 "annotated_video", quota.VIDEO_INSTANCE, quota.clip_seconds(job.video))])
         except quota.QuotaExceeded as e:
             messages.error(request, e.message)
-            return redirect("analysis:results", pk=pk)
+            return back()
 
         import io as _io
 
@@ -2082,7 +2091,7 @@ class GenerateAnnotatedVideoView(LoginRequiredMixin, View):
         except Exception as e:  # noqa: BLE001
             logger.exception("render spec failed for job %s", pk)
             messages.error(request, f"Could not prepare the render: {e}")
-            return redirect("analysis:results", pk=pk)
+            return back()
         payload = {
             "task": "annotate_video",
             "job_id": annotate_job_id,
@@ -2099,7 +2108,7 @@ class GenerateAnnotatedVideoView(LoginRequiredMixin, View):
         except Exception as e:
             logger.exception("annotate spawn failed for job %s", pk)
             messages.error(request, f"Could not start annotation: {e}")
-            return redirect("analysis:results", pk=pk)
+            return back()
 
         cfg = dict(job.config or {})
         cfg["annotate"] = {"status": "processing", "output_uri": output_uri,
@@ -2107,7 +2116,7 @@ class GenerateAnnotatedVideoView(LoginRequiredMixin, View):
         Job.objects.filter(pk=pk).update(config=cfg)
         messages.info(request, "Rendering the annotated video — this runs in the "
                                "background; refresh in a couple of minutes.")
-        return redirect("analysis:results", pk=pk)
+        return back()
 
 
 def _fetch_weather_data(start_date: str, end_date: str, lat: float = 40.79, lon: float = -77.86) -> dict:

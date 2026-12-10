@@ -209,7 +209,7 @@
   </div>
 {% if can_annotate %}
 <dialog data-ov-render class="rounded-lg p-0 w-full max-w-lg backdrop:bg-gray-900/50" aria-labelledby="ov-render-title">
-  <form method="post" action="{% url 'analysis:annotate_video' job.pk %}" class="p-6 flex flex-col gap-4 text-sm">
+  <form method="post" action="{% url 'analysis:annotate_video' job.pk %}{{ run_q }}" class="p-6 flex flex-col gap-4 text-sm">
     {% csrf_token %}
     <input type="hidden" name="layers" value="1">
     <h2 id="ov-render-title" class="text-lg font-semibold text-gray-900">Render video</h2>

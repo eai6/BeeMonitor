@@ -62,6 +62,7 @@ class RenderVideoTests(TestCase):
                            "result": {"tracking_csv_path": path,
                                       "summary_stats": {"video_fps": 25.0}}}})
         recount_run(run)
+        self.run = run
 
     def live(self):
         return json.loads(self.client.get(
@@ -101,6 +102,29 @@ class RenderVideoTests(TestCase):
         # Only the layers ticked in the dialog.
         self.assertEqual({k for k, v in spec["layers"].items() if v}, {"boxes", "events", "clock"})
         self.assertTrue(spec["clip_start"])
+
+    @mock.patch("apps.accounts.quota.check")
+    @mock.patch("apps.analysis.views._invoke_endpoint_async", return_value=("s3://out", "s3://fail"))
+    @mock.patch("apps.analysis.views._put_inference_payload", return_value="s3://in")
+    @mock.patch("apps.analysis.views.get_s3_client")
+    def test_a_render_reads_the_run_the_page_was_opened_from(self, _s3, _put, _invoke, _quota):
+        """A re-run re-uses the clip's GPU job: unpinned, the render drew
+        another run's references (boxes) while the player showed segments."""
+        seen = {}
+
+        def spec(job, layers):
+            seen["run"] = getattr(job, "_pinned_run", None)
+            return {"rows": []}
+
+        url = reverse("analysis:annotate_video", args=[self.job.pk]) + f"?run={self.run.pk}"
+        with mock.patch("apps.analysis.views._generate_presigned_url", return_value="https://x"):
+            html = self.client.get(reverse("analysis:results", args=[self.job.pk]),
+                                   {"run": str(self.run.pk)}).content.decode()
+        self.assertIn(f'action="{url}"', html)
+        with mock.patch("apps.analysis.views.render_spec", side_effect=spec):
+            response = self.client.post(url, {"layers": "1"})
+        self.assertEqual(seen["run"].pk, self.run.pk)
+        self.assertTrue(response["Location"].endswith(f"?run={self.run.pk}"))
 
     def test_the_render_dialog_offers_every_layer_and_its_cost_in_gpu_hours(self):
         with mock.patch("apps.analysis.views._generate_presigned_url", return_value="https://x"):
