@@ -2406,8 +2406,10 @@ def render_spec(job, layers):
 
     spec = _json.loads(_gzip.decompress(stored_overlay(job)))
     spec.update(overlay_live(job))
-    # The GPU renderer reads six fields per interaction; the review's key and
-    # call (memory/88) are the player's only.
+    # The GPU renderer unpacks exactly six fields per event and per
+    # interaction; the review's key, calls and counts (memory/62, memory/88)
+    # are the player's only. A seventh field fails the whole render.
+    spec["events"] = [r[:6] for r in spec.get("events") or []]
     spec["interactions"] = [r[:6] for r in spec.get("interactions") or []]
     device = getattr(job.video, "device", None)
     spec.update({

@@ -153,6 +153,19 @@ class InteractionReviewTests(_Clip):
         self.assertTrue(rows)
         self.assertTrue(all(len(r) == 6 for r in rows))
 
+    def test_the_rendered_video_spec_keeps_six_fields_per_event(self):
+        """Events carry their review beside them for the player; the GPU
+        renderer unpacks six, and a longer row failed every render."""
+        import gzip
+        from unittest import mock
+
+        from apps.analysis.views import render_spec
+        row = [10, 3, "exit", "reference_1", None, False, "key", None, 0, 0, None]
+        with mock.patch("apps.analysis.views.stored_overlay", return_value=gzip.compress(b"{}")), \
+                mock.patch("apps.analysis.views.overlay_live", return_value={"events": [row]}):
+            events = render_spec(self.job, {})["events"]
+        self.assertEqual(events, [row[:6]])
+
     def test_a_recount_keeps_the_call(self):
         self.call(self.owner, "accepted", true_start_frame=4)
         recount_run(self.run)
