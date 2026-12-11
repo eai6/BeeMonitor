@@ -7,8 +7,9 @@ python manage.py migrate --noinput
 echo "Backfilling video timestamps..."
 python manage.py backfill_video_timestamps || true
 
-echo "Cleaning up stale jobs..."
-python manage.py cleanup_stale_jobs || true
+# No stale-job sweep here: it failed every clip processing for over an hour
+# on each deploy, long videos mid-analysis included. The poller fails a job
+# that never answers, after _JOB_TIMEOUT_HOURS (apps/analysis/views.py).
 
 echo "Collecting static files..."
 python manage.py collectstatic --noinput 2>/dev/null || true

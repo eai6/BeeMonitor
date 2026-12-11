@@ -1014,6 +1014,8 @@ class PollJobsView(LoginRequiredMixin, View):
 _JOB_TIMEOUT_HOURS = 8
 # Grace period for the spawn thread before we consider a job "never spawned".
 _SPAWN_GRACE_MINUTES = 10
+# Re-spawns of a job a restart caught mid-submission, before it is failed.
+_MAX_RESPAWNS = 3
 
 
 def _handle_unspawned_job(job, age) -> int:
@@ -1026,16 +1028,21 @@ def _handle_unspawned_job(job, age) -> int:
     if age < timedelta(minutes=_SPAWN_GRACE_MINUTES):
         return 0  # spawn may still be in flight
     cfg = dict(job.config or {})
-    if not cfg.get("respawn_attempted"):
+    # A deploy restarts the server; two close together could kill a single
+    # re-spawn too, and a user's run must not fail because we shipped code.
+    tries = int(cfg.get("respawns") or (1 if cfg.get("respawn_attempted") else 0))
+    if tries < _MAX_RESPAWNS:
+        cfg["respawns"] = tries + 1
         cfg["respawn_attempted"] = True
         Job.objects.filter(pk=job.pk).update(config=cfg)
-        logger.warning("Job %s has no SageMaker request after %s — re-spawning", job.pk, age)
+        logger.warning("Job %s has no GPU request after %s — re-spawning (%d/%d)",
+                       job.pk, age, tries + 1, _MAX_RESPAWNS)
         spawn_gpu_job_async(job.pk)
         return 0
     Job.objects.filter(pk=job.pk).update(
         status="failed",
-        error_message="Never reached the GPU (the server restarted during submission, "
-                      "and one re-spawn attempt also failed). Re-run the analysis.",
+        error_message=f"Never reached the GPU (the server restarted during submission, "
+                      f"and {_MAX_RESPAWNS} re-spawn attempts also failed). Re-run the analysis.",
         completed_at=timezone.now(),
     )
     _notify_pipeline(job.pk)
