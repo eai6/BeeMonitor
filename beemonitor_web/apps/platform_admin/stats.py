@@ -37,14 +37,22 @@ def _sub(model_qs, user_field, expr, output):
         output_field=output), Value(0), output_field=output)
 
 
-def users_with_totals():
-    since = month_start()
+def _in(qs, start, end, field="created_at"):
+    """Rows of ``qs`` dated from ``start`` to ``end`` (local dates, inclusive)."""
+    qs = qs.filter(**{f"{field}__date__gte": start})
+    return qs.filter(**{f"{field}__date__lte": end}) if end else qs
+
+
+def users_with_totals(start=None, end=None):
+    """Users with their credits and GPU cost from ``start`` to ``end`` (local
+    dates, inclusive; this month so far when not given) and their lifetime,
+    storage, clip and unit totals."""
+    start = start or month_start()
     dec = DecimalField(max_digits=14, decimal_places=4)
+    period = _in(UsageEvent.objects.all(), start, end)
     return (User.objects.select_related("profile").annotate(
-        month_credits=_sub(UsageEvent.objects.filter(created_at__date__gte=since), "user",
-                           Sum("credits"), dec),
-        month_cost=_sub(UsageEvent.objects.filter(created_at__date__gte=since), "user",
-                        Sum("cost_usd"), dec),
+        period_credits=_sub(period, "user", Sum("credits"), dec),
+        period_cost=_sub(period, "user", Sum("cost_usd"), dec),
         life_seconds=_sub(UsageEvent.objects.all(), "user", Sum("gpu_seconds"), FloatField()),
         # Bytes in our buckets; clips kept in a user's own bucket don't count.
         storage_bytes=_sub(Video.everything.exclude(storage_key__startswith="s3://"), "user",
@@ -67,35 +75,158 @@ def tier_label(user) -> str:
     return label
 
 
-def status(user):
-    """(label, tone) for the users table: what needs a look first."""
+def status(user, active_ids=None):
+    """(label, tone) for the users table: what needs a look first. Active =
+    a monthly active user (``active_user_ids`` over the last 30 days)."""
     if not user.is_active:
         return "Suspended", "off"
     if not quota.is_unlimited(user) and quota.available(user) <= 0:
         return "Out of credits", "warn"
-    seen = user.last_seen or user.last_login
-    if seen is None or seen < timezone.now() - timedelta(days=ACTIVE_DAYS):
+    if active_ids is None:
+        active_ids = monthly_active_ids()
+    if user.pk not in active_ids:
         return "Inactive", "off"
     return "Active", "ok"
 
 
-def overview():
-    now = timezone.now()
-    since = month_start()
-    week_ago, month_ago = now - timedelta(days=7), now - timedelta(days=ACTIVE_DAYS)
-    seen = Q(profile__last_seen_at__gte=month_ago) | Q(last_login__gte=month_ago)
-    seen7 = Q(profile__last_seen_at__gte=week_ago) | Q(last_login__gte=week_ago)
-    month_events = UsageEvent.objects.filter(created_at__date__gte=since)
-    agg = month_events.aggregate(cr=Sum("credits"), cost=Sum("cost_usd"), secs=Sum("gpu_seconds"))
+def active_user_ids(since, until):
+    """The people who did something in BeeMonitor from ``since`` up to
+    ``until`` (aware datetimes): launched a run or an Update, reviewed events,
+    interactions, trips or clips, labelled frames, or started sampling,
+    pre-labelling or training. A sign-in, a page view or a unit uploading on
+    its own is not activity, nor is a run a unit's schedule launched."""
+    from apps.annotations.models import Annotation, FrameSamplingTask, PreAnnotationTask
+    from apps.pipelines.models import (AddedEvent, AddedInteraction, ClipReview, EventReview,
+                                       InteractionReview, PipelineRun, TripReview)
+    from apps.training.models import TrainingJob
+
+    def between(qs, field):
+        return qs.filter(**{f"{field}__gte": since, f"{field}__lt": until})
+
+    ids = set(between(PipelineRun.objects.filter(scheduled=False), "started_at")
+              .values_list("user_id", flat=True).distinct())
+    for model in (EventReview, TripReview, InteractionReview):
+        ids |= set(between(model.objects.all(), "updated_at").values_list("user_id", flat=True).distinct())
+    for model in (ClipReview, AddedEvent, AddedInteraction, PreAnnotationTask,
+                  FrameSamplingTask, TrainingJob):
+        ids |= set(between(model.objects.all(), "created_at").values_list("user_id", flat=True).distinct())
+    ids |= set(between(Annotation.objects.exclude(reviewed_by=None), "reviewed_at")
+               .values_list("reviewed_by_id", flat=True).distinct())
+    ids.discard(None)
+    return ids
+
+
+def monthly_active_ids(now=None):
+    """Monthly active users: anyone active in the last ``ACTIVE_DAYS`` days."""
+    now = now or timezone.now()
+    return active_user_ids(now - timedelta(days=ACTIVE_DAYS), now)
+
+
+def footage(start, end, user=None):
+    """Footage analysed from ``start`` to ``end`` (local dates, inclusive),
+    each clip once however often it was analysed: a re-extract adds no hours.
+
+    Read from the analysis charges, which name their job; the job names the
+    clip and the clip its length. Returns ``{"seconds", "clips", "by_user":
+    {user_id: seconds}, "points": [(local date, tier, video_id, seconds)]}``,
+    the points for the chart (each clip once per bar).
+    """
+    charges = UsageEvent.objects.filter(kind="analysis", source_type="job")
+    if user is not None:
+        charges = charges.filter(user=user)
+    events = list(_in(charges, start, end)
+                  .values_list("created_at", "user_id", "user__profile__tier", "source_id"))
+    job_ids = {int(e[3]) for e in events if str(e[3]).isdigit()}
+    jobs = {pk: (vid, float(secs or 0)) for pk, vid, secs in
+            Job.objects.filter(pk__in=job_ids).values_list("pk", "video_id", "video__duration_seconds")}
+    clips, by_user, points = {}, {}, []
+    seen_by_user = set()
+    for at, uid, tier, src in events:
+        job = jobs.get(int(src)) if str(src).isdigit() else None
+        if job is None or job[0] is None:
+            continue
+        vid, secs = job
+        clips[vid] = secs
+        if (uid, vid) not in seen_by_user:
+            seen_by_user.add((uid, vid))
+            by_user[uid] = by_user.get(uid, 0.0) + secs
+        points.append((timezone.localtime(at).date(), tier or "", vid, secs))
+    return {"seconds": sum(clips.values()), "clips": len(clips), "by_user": by_user,
+            "points": points}
+
+
+def footage_rows(points, starts, unit):
+    """Hours analysed per bar and tier, each clip once per bar."""
+    from apps.accounts import charts
+
+    seen, out = set(), []
+    for day, tier, vid, secs in points:
+        bar = charts.bucket_of(day, unit)
+        if (bar, vid) in seen:
+            continue
+        seen.add((bar, vid))
+        out.append((bar, tier, secs / 3600))
+    return charts.series_rows(out, starts)
+
+
+def _change(now, before):
+    """"+12%" against the period before; None when there is nothing to compare."""
+    now, before = float(now or 0), float(before or 0)
+    if before <= 0:
+        return None
+    pct = (now - before) / before * 100
+    return f"{pct:+.0f}%"
+
+
+def period_totals(period):
+    """Credits, cost, GPU-hours, hours analysed, by kind, new users and
+    monthly active users over ``period`` (a ``period.Period``), with credits,
+    cost and hours analysed against the same number of days just before."""
+    events = _in(UsageEvent.objects.all(), period.start, period.end)
+    agg = events.aggregate(cr=Sum("credits"), cost=Sum("cost_usd"), secs=Sum("gpu_seconds"))
+    prev = period.previous()
+    before = _in(UsageEvent.objects.all(), prev.start, prev.end).aggregate(
+        cr=Sum("credits"), cost=Sum("cost_usd"))
+    feet = footage(period.start, period.end)
+    feet_before = footage(prev.start, prev.end)["seconds"]
     by_kind = [
         {"kind": UsageEvent.Kind(r["kind"]).label if r["kind"] in UsageEvent.Kind.values else r["kind"],
-         "credits": r["cr"] or Decimal(0), "hours": (r["secs"] or 0) / 3600}
-        for r in month_events.values("kind").annotate(cr=Sum("credits"), secs=Sum("gpu_seconds"))
+         "credits": r["cr"] or Decimal(0), "hours": (r["secs"] or 0) / 3600,
+         "footage_hours": feet["seconds"] / 3600 if r["kind"] == "analysis" else None}
+        for r in events.values("kind").annotate(cr=Sum("credits"), secs=Sum("gpu_seconds"))
         .order_by("-cr")
     ]
-    jobs = Job.objects.filter(created_at__date__gte=since)
-    finished = jobs.filter(status__in=[Job.Status.COMPLETED, Job.Status.FAILED]).count()
-    failed = jobs.filter(status=Job.Status.FAILED).count()
+    now = timezone.now()
+    mau = []
+    for first, last in period.months():
+        since = timezone.make_aware(timezone.datetime.combine(first, timezone.datetime.min.time()))
+        until = min(now, timezone.make_aware(timezone.datetime.combine(
+            last + timedelta(days=1), timezone.datetime.min.time())))
+        mau.append({"month": first, "n": len(active_user_ids(since, until)),
+                    "to_date": last >= timezone.localdate()})
+    return {
+        "credits": agg["cr"] or Decimal(0),
+        "cost": agg["cost"] or Decimal(0),
+        "gpu_hours": (agg["secs"] or 0) / 3600,
+        "footage_hours": feet["seconds"] / 3600,
+        "footage_clips": feet["clips"],
+        "footage": feet,
+        "credits_change": _change(agg["cr"], before["cr"]),
+        "cost_change": _change(agg["cost"], before["cost"]),
+        "footage_change": _change(feet["seconds"], feet_before),
+        "previous_days": prev.days,
+        "by_kind": by_kind,
+        "new_users": User.objects.filter(date_joined__gte=period.since,
+                                         date_joined__lt=period.until).count(),
+        "mau": mau,
+    }
+
+
+def overview():
+    """What the overview shows whatever the period: who there is, who is
+    active, storage, tiers and requests."""
+    now = timezone.now()
+    week_ago = now - timedelta(days=7)
     tiers = dict(UserProfile.objects.filter(user__is_superuser=False)
                  .values_list("tier").annotate(n=Count("id")))
     storage = (Video.everything.exclude(storage_key__startswith="s3://")
@@ -103,14 +234,8 @@ def overview():
     return {
         "users": User.objects.count(),
         "new_this_week": User.objects.filter(date_joined__gte=week_ago).count(),
-        "active_30d": User.objects.filter(seen).count(),
-        "active_7d": User.objects.filter(seen7).count(),
-        "credits_month": agg["cr"] or Decimal(0),
-        "cost_month": agg["cost"] or Decimal(0),
-        "hours_month": (agg["secs"] or 0) / 3600,
-        "by_kind": by_kind,
-        "failure_pct": (failed / finished * 100) if finished else 0,
-        "failed_jobs": failed,
+        "mau": len(monthly_active_ids(now)),
+        "wau": len(active_user_ids(week_ago, now)),
         "storage_bytes": storage,
         "tiers": [{"label": UserProfile.Tier(t).label, "n": n} for t, n in sorted(tiers.items())],
         "superusers": User.objects.filter(is_superuser=True).count(),
@@ -119,5 +244,4 @@ def overview():
         "expiring_soon": UserProfile.objects.filter(
             tier_expires_at__gte=now, tier_expires_at__lte=now + timedelta(days=30)).count(),
         "failed_logins_7d": LoginEvent.objects.filter(success=False, created_at__gte=week_ago).count(),
-        "month_start": since,
     }

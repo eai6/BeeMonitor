@@ -7,7 +7,10 @@
   <a href="?{{ query }}{% if query %}&{% endif %}format=csv" class="h-10 px-4 inline-flex items-center border border-gray-300 bg-white rounded-md text-sm font-semibold hover:bg-gray-50">Export CSV</a>
 </div>
 
+{% include "platform_admin/_period_bar.html" %}
+
 <form method="get" class="flex flex-wrap gap-2 items-end text-sm">
+  {% if period_bar.period.key == 'custom' %}<input type="hidden" name="from" value="{{ period_bar.period.start|date:'Y-m-d' }}"><input type="hidden" name="to" value="{{ period_bar.period.end|date:'Y-m-d' }}">{% elif period_bar.period.key != 'month' %}<input type="hidden" name="range" value="{{ period_bar.period.key }}">{% endif %}
   <label class="flex-1 min-w-[14rem]"><span class="sr-only">Search users</span>
     <input type="search" name="q" value="{{ g.q }}" placeholder="Search name, email, organization" class="w-full h-10 rounded-md border border-gray-300 bg-white px-3 shadow-sm text-sm"></label>
   <label class="flex flex-col gap-1"><span class="text-xs text-gray-600">Tier</span>
@@ -16,9 +19,9 @@
       {% for v, l in tiers %}<option value="{{ v }}" {% if g.tier == v %}selected{% endif %}>{{ l }}</option>{% endfor %}
       <option value="superuser" {% if g.tier == 'superuser' %}selected{% endif %}>Super admin</option>
     </select></label>
-  <label class="flex flex-col gap-1"><span class="text-xs text-gray-600">Active</span>
+  <label class="flex flex-col gap-1"><span class="text-xs text-gray-600" title="Launched a run or an Update, reviewed, or labelled something. Sign-ins and units uploading on their own don't count.">Active</span>
     <select name="active" class="h-10 rounded-md border border-gray-300 bg-white px-3 text-sm">
-      <option value="">Any time</option>
+      <option value="">Anyone</option>
       <option value="7" {% if g.active == '7' %}selected{% endif %}>Last 7 days</option>
       <option value="30" {% if g.active == '30' %}selected{% endif %}>Last 30 days</option>
     </select></label>
@@ -32,7 +35,7 @@
     </select></label>
   <label class="flex flex-col gap-1"><span class="text-xs text-gray-600">Sort by</span>
     <select name="sort" class="h-10 rounded-md border border-gray-300 bg-white px-3 text-sm">
-      <option value="credits" {% if g.sort == 'credits' or not g.sort %}selected{% endif %}>Credits this month</option>
+      <option value="credits" {% if g.sort == 'credits' or not g.sort %}selected{% endif %}>Credits in the period</option>
       <option value="lifetime" {% if g.sort == 'lifetime' %}selected{% endif %}>Lifetime GPU-hours</option>
       <option value="storage" {% if g.sort == 'storage' %}selected{% endif %}>Storage</option>
       <option value="clips" {% if g.sort == 'clips' %}selected{% endif %}>Clips</option>
@@ -50,12 +53,12 @@
       <tr class="bg-gray-50 text-left text-gray-600 whitespace-nowrap">
         <th class="pl-3 pr-2 py-2.5 font-semibold">User</th>
         <th class="px-2 font-semibold">Tier</th>
-        <th class="px-2 font-semibold text-right" title="Credits used this month">Credits</th>
+        <th class="px-2 font-semibold text-right" title="Credits used, {{ period_bar.period.label }}">Credits</th>
         <th class="px-2 font-semibold text-right" title="Lifetime GPU-hours">GPU-h</th>
         <th class="px-2 font-semibold text-right">Storage</th>
         <th class="px-2 font-semibold text-right">Units</th>
         <th class="px-2 font-semibold text-right">Clips</th>
-        <th class="px-2 font-semibold" title="Last sign-in or request, whichever is later">Last active</th>
+        <th class="px-2 font-semibold" title="Last sign-in or request, whichever is later; a unit uploading counts">Last seen</th>
         <th class="pl-2 pr-3 font-semibold">Status</th>
       </tr>
     </thead>
@@ -63,10 +66,10 @@
       {% for r in page %}{% with u=r.user %}
       <tr class="border-t border-gray-100 align-top">
         <td class="pl-3 pr-2 py-2.5 max-w-[16rem]">
-          <a href="{% url 'platform_admin:user' u.pk %}" class="block truncate font-semibold text-green-700 hover:text-green-900">{{ u.username }}</a>
+          <a href="{% url 'platform_admin:user' u.pk %}{% if period_q %}?{{ period_q }}{% endif %}" class="block truncate font-semibold text-green-700 hover:text-green-900">{{ u.username }}</a>
           <div class="truncate text-gray-600" title="{{ u.email }}{% if u.profile.organization %} · {{ u.profile.organization }}{% endif %}">{{ u.email|default:"no email" }}{% if u.profile.organization %} · {{ u.profile.organization }}{% endif %}</div></td>
         <td class="px-2 py-2.5">{{ r.tier }}</td>
-        <td class="px-2 py-2.5 text-right tabular-nums">{{ u.month_credits|floatformat:1 }}</td>
+        <td class="px-2 py-2.5 text-right tabular-nums">{{ u.period_credits|floatformat:1 }}</td>
         <td class="px-2 py-2.5 text-right tabular-nums">{{ r.hours|floatformat:1 }}</td>
         <td class="px-2 py-2.5 text-right tabular-nums whitespace-nowrap">{% if u.storage_bytes %}{{ u.storage_bytes|filesizeformat }}{% else %}—{% endif %}</td>
         <td class="px-2 py-2.5 text-right tabular-nums">{{ u.units }}</td>

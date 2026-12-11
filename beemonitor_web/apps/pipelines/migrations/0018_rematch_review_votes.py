@@ -20,11 +20,11 @@ def rematch(apps, schema_editor):
 
     # The live model, newer than this migration: columns added after it
     # (0021-0023: removed_from_batch, gpu_job_id, summary; 0027-0028:
-    # recount_requested_at, listing, results_at) don't exist yet on a fresh
-    # database.
+    # recount_requested_at, listing, results_at; 0034: scheduled) don't exist
+    # yet on a fresh database.
     runs = (PipelineRun.objects.filter(Q(event_reviews__isnull=False) | Q(trip_exits__isnull=False))
             .defer("removed_from_batch", "gpu_job_id", "summary", "rerun_votes",
-                   "recount_requested_at", "listing", "results_at").distinct())
+                   "recount_requested_at", "listing", "results_at", "scheduled").distinct())
     for run in runs.iterator():
         retracked = any((run.context[s].get("result") or {}).get("retracked")
                         for s in tracking_outputs(run))

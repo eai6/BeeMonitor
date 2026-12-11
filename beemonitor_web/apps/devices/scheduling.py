@@ -80,6 +80,9 @@ def run_schedule(schedule):
         schedule.save(update_fields=["last_launched_count", "last_error"])
         return 0
     if launched:
+        # Not a person's launch: monthly active users leave these out.
+        from apps.pipelines.models import PipelineRun
+        PipelineRun.objects.filter(batch_id=batch_id).update(scheduled=True)
         # The GPU steps were created QUEUED. One kick promotes up to the global
         # SageMaker cap now; the reconciler drains the rest on later passes.
         try:

@@ -17,7 +17,7 @@
   </div>
   <div class="bg-white shadow rounded-lg p-5 flex flex-col gap-2 text-sm">
     <h2 class="text-base font-semibold">Top users this month</h2>
-    {% for r in top %}<div class="flex justify-between border-t border-gray-100 pt-2"><a href="{% url 'platform_admin:user' r.user.pk %}" class="text-green-700 hover:text-green-900">{{ r.user.username }}</a><span>{{ r.user.month_credits|floatformat:1 }} cr</span></div>
+    {% for r in top %}<div class="flex justify-between border-t border-gray-100 pt-2"><a href="{% url 'platform_admin:user' r.user.pk %}" class="text-green-700 hover:text-green-900">{{ r.user.username }}</a><span>{{ r.user.period_credits|floatformat:1 }} cr</span></div>
     {% empty %}<p class="text-gray-600">No GPU work yet this month.</p>{% endfor %}
   </div>
 </div>

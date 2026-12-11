@@ -78,9 +78,9 @@ class PagesTests(TestCase):
         self.assertContains(r, "4.5")  # credits this month
 
     def test_overview_totals_come_from_usage_events(self):
-        o = self.client.get(reverse("platform_admin:overview")).context["o"]
-        self.assertEqual(o["users"], 3)
-        self.assertEqual(o["credits_month"], Decimal("34.5"))
+        ctx = self.client.get(reverse("platform_admin:overview")).context
+        self.assertEqual(ctx["o"]["users"], 3)
+        self.assertEqual(ctx["p"]["credits"], Decimal("34.5"))
 
     def test_users_table_sorts_searches_and_flags_who_is_out_of_credits(self):
         rows = self.client.get(reverse("platform_admin:users")).context["page"].object_list
@@ -101,7 +101,7 @@ class PagesTests(TestCase):
                                  file_size_bytes=1000, storage_key=f"raw/{i}.mp4")
         rows = self.client.get(reverse("platform_admin:users"), {"q": "alice"}).context["page"].object_list
         u = rows[0]["user"]
-        self.assertEqual(u.month_credits, Decimal("4.5"))
+        self.assertEqual(u.period_credits, Decimal("4.5"))
         self.assertEqual((u.clips, u.storage_bytes), (3, 3000))
 
     def test_csv_export(self):
@@ -110,6 +110,121 @@ class PagesTests(TestCase):
         body = r.content.decode()
         self.assertIn("alice,alice@lab.edu", body)
         self.assertEqual(len(body.strip().splitlines()), 4)
+
+
+class PeriodTests(TestCase):
+    """The overview, the users table and a user's page count over any period
+    (?range= or ?from=&to=); this month so far when none is given."""
+
+    def setUp(self):
+        self.admin = User.objects.create_superuser("boss", "boss@example.com", "pw-12345678")
+        self.alice = User.objects.create_user("alice", email="alice@lab.edu", password="pw-12345678")
+        self.client.force_login(self.admin)
+        self.now = usage(self.alice, "2", source="n1")
+        self.old = usage(self.alice, "5", source="o1")
+        UsageEvent.objects.filter(pk=self.old.pk).update(created_at=timezone.now() - timedelta(days=70))
+
+    def test_presets_and_any_range(self):
+        from apps.platform_admin import period as periods
+        today = timezone.localdate()
+        self.assertEqual(periods.from_request({}).start, today.replace(day=1))
+        p = periods.from_request({"range": "3m"})
+        self.assertTrue(85 <= p.days <= 93)
+        self.assertEqual(p.unit, "week")
+        self.assertEqual(periods.from_request({"range": "12m"}).unit, "month")
+        p = periods.from_request({"from": "2026-01-01", "to": "2026-01-10"})
+        self.assertEqual((p.days, p.unit, p.key), (10, "day", "custom"))
+        self.assertEqual(p.previous().end.isoformat(), "2025-12-31")
+        # A To in the future stops at today.
+        self.assertEqual(periods.from_request({"from": "2026-01-01", "to": "2999-01-01"}).end, today)
+
+    def test_the_overview_counts_the_period_asked_for(self):
+        month = self.client.get(reverse("platform_admin:overview")).context["p"]
+        three = self.client.get(reverse("platform_admin:overview"), {"range": "3m"}).context["p"]
+        self.assertEqual(month["credits"], Decimal("2"))
+        self.assertEqual(three["credits"], Decimal("7"))
+
+    def test_the_users_table_and_csv_follow_the_period(self):
+        rows = self.client.get(reverse("platform_admin:users"), {"range": "3m"}).context["page"].object_list
+        self.assertEqual(rows[0]["user"].period_credits, Decimal("7"))
+        body = self.client.get(reverse("platform_admin:users"), {"range": "3m", "format": "csv"}).content.decode()
+        self.assertIn("credits_in_period", body)
+        self.assertIn(",7.00,", body)
+
+    def test_a_users_page_follows_the_period(self):
+        r = self.client.get(reverse("platform_admin:user", args=[self.alice.pk]), {"range": "3m"})
+        self.assertEqual(r.context["u"].period_credits, Decimal("7"))
+
+    def test_every_preset_and_the_footage_chart_render(self):
+        for q in ({"range": "3m"}, {"range": "12m"}, {"range": "year"}, {"range": "all"},
+                  {"from": "2026-11-01", "to": "2026-11-20"}, {"chart": "footage", "range": "12m"}):
+            self.assertEqual(self.client.get(reverse("platform_admin:overview"), q).status_code, 200, q)
+
+
+class HoursAnalyzedTests(TestCase):
+    """Hours analysed: the footage of the clips analysed, each clip once."""
+
+    def test_a_re_extract_adds_no_hours(self):
+        from apps.analysis.models import Job
+        from apps.platform_admin import stats
+        from apps.videos.models import Video
+        alice = User.objects.create_user("alice")
+        video = Video.objects.create(user=alice, title="c.mp4", storage_key="r/c.mp4",
+                                     file_size_bytes=1, duration_seconds=1800)
+        first = Job.objects.create(user=alice, video=video, status="completed", modal_job_id="f1")
+        again = Job.objects.create(user=alice, video=video, status="completed", modal_job_id="f2")
+        usage(alice, "1", source=str(first.pk))
+        usage(alice, "1", source=str(again.pk))
+        today = timezone.localdate()
+        feet = stats.footage(today, today)
+        self.assertEqual((feet["seconds"], feet["clips"]), (1800, 1))
+        self.assertEqual(feet["by_user"], {alice.pk: 1800})
+        rows, series = stats.footage_rows(feet["points"], [today], "day")
+        self.assertEqual(rows[0]["total"], 0.5)
+
+
+class MonthlyActiveUserTests(TestCase):
+    """Active = did something in BeeMonitor: a run, a review, a label. A
+    sign-in, or a unit's schedule launching a run, is not activity."""
+
+    def setUp(self):
+        from apps.pipelines.models import Pipeline
+        self.doer = User.objects.create_user("doer")
+        self.visitor = User.objects.create_user("visitor")
+        self.unit_owner = User.objects.create_user("unitowner")
+        self.pipeline = Pipeline.objects.create(user=self.doer, title="P")
+
+    def launch(self, user, scheduled=False, when=None):
+        from apps.pipelines.models import PipelineRun
+        return PipelineRun.objects.create(pipeline=self.pipeline, user=user, scheduled=scheduled,
+                                          started_at=when or timezone.now())
+
+    def test_only_people_who_did_something_count(self):
+        from apps.platform_admin import stats
+        self.launch(self.doer)
+        self.launch(self.unit_owner, scheduled=True)
+        User.objects.filter(pk=self.visitor.pk).update(last_login=timezone.now())
+        self.assertEqual(stats.monthly_active_ids(), {self.doer.pk})
+        self.assertEqual(stats.status(self.doer)[0], "Active")
+        self.assertEqual(stats.status(self.visitor)[0], "Inactive")
+
+    def test_a_review_counts(self):
+        from apps.pipelines.models import EventReview
+        from apps.platform_admin import stats
+        run = self.launch(self.doer, when=timezone.now() - timedelta(days=90))
+        EventReview.objects.create(run=run, user=self.visitor, event_key="exit|r1|1|5", action="exit",
+                                   verdict="accepted")
+        self.assertEqual(stats.monthly_active_ids(), {self.visitor.pk})
+
+    def test_the_overview_shows_monthly_active_users_per_month(self):
+        admin = User.objects.create_superuser("boss", "boss@example.com", "pw-12345678")
+        self.client.force_login(admin)
+        self.launch(self.doer)
+        ctx = self.client.get(reverse("platform_admin:overview"), {"range": "3m"}).context
+        self.assertEqual(ctx["o"]["mau"], 1)
+        self.assertEqual(ctx["p"]["mau"][-1]["n"], 1)
+        self.assertTrue(ctx["p"]["mau"][-1]["to_date"])
+        self.assertIn(len(ctx["p"]["mau"]), (3, 4))
 
 
 @override_settings(EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend")

@@ -1,0 +1,17 @@
+{# The period a platform page counts over (platform_admin/period.py). Needs `period_bar`. #}
+{% with pb=period_bar %}
+<form method="get" class="bg-white shadow rounded-lg px-4 py-3 flex flex-wrap items-center gap-2 text-sm" aria-label="Period">
+  <span class="text-gray-600 mr-1">Period</span>
+  {% for p in pb.presets %}
+  <a href="{{ p.href }}" class="h-8 px-3 inline-flex items-center rounded-full border {% if p.on %}border-green-700 bg-green-50 text-green-900 font-semibold{% else %}border-gray-300 text-gray-700 hover:bg-gray-50{% endif %}"{% if p.on %} aria-current="true"{% endif %}>{{ p.label }}</a>
+  {% endfor %}
+  <span class="hidden sm:block w-px h-6 bg-gray-200 mx-1"></span>
+  {% for k, v in pb.hidden %}<input type="hidden" name="{{ k }}" value="{{ v }}">{% endfor %}
+  <label class="flex items-center gap-1.5 text-gray-600">From
+    <input type="date" name="from" value="{{ pb.period.start|date:'Y-m-d' }}" class="h-8 rounded-md border border-gray-300 px-2 text-sm"></label>
+  <label class="flex items-center gap-1.5 text-gray-600">To
+    <input type="date" name="to" value="{{ pb.period.end|date:'Y-m-d' }}" class="h-8 rounded-md border border-gray-300 px-2 text-sm"></label>
+  <button type="submit" class="h-8 px-3 rounded-md border border-green-700 text-green-800 font-semibold hover:bg-green-50">Show</button>
+  <span class="sm:ml-auto text-gray-600">{{ pb.period.label }} · {{ pb.period.days }} day{{ pb.period.days|pluralize }}</span>
+</form>
+{% endwith %}

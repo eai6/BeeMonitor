@@ -163,6 +163,9 @@ class PipelineRun(models.Model):
     started_at = models.DateTimeField(null=True, blank=True)
     completed_at = models.DateTimeField(null=True, blank=True)
     execution_time_ms = models.IntegerField(null=True, blank=True)
+    # Launched by a unit's pipeline schedule, not by a person: monthly active
+    # users leave these out (platform_admin.stats.active_user_ids).
+    scheduled = models.BooleanField(default=False)
 
     class Meta:
         ordering = ["-started_at", "-id"]

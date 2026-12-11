@@ -31,12 +31,13 @@ from apps.accounts.models import (AccountRequest, AdminAction, Coupon, CouponRed
                                   UsageEvent, UserProfile)
 from apps.devices.models import Device
 
+from . import period as periods
 from . import stats
 
 User = get_user_model()
 
 SORTS = {
-    "credits": "-month_credits", "lifetime": "-life_seconds", "storage": "-storage_bytes",
+    "credits": "-period_credits", "lifetime": "-life_seconds", "storage": "-storage_bytes",
     "clips": "-clips", "units": "-units", "joined": "-date_joined", "login": "-last_login",
     "name": "username",
 }
@@ -73,12 +74,29 @@ class OverviewView(PlatformPage):
 
     def get_context_data(self, **kwargs):
         ctx = super().get_context_data(**kwargs)
+        period = periods.from_request(self.request.GET)
         ctx["o"] = stats.overview()
-        weeks, series = charts.credits_by_period(UsageEvent.objects.all(), split="tier")
-        ctx["chart"] = charts.stacked(weeks, [UserProfile.Tier(s).label if s in UserProfile.Tier.values
-                                              else "Other" for s in series], "Week starting")
-        top = (stats.users_with_totals().filter(month_credits__gt=0).order_by("-month_credits")[:8])
-        ctx["top"] = [{"user": u, "tier": stats.tier_label(u)} for u in top]
+        ctx["p"] = totals = stats.period_totals(period)
+        ctx["period_bar"] = periods.bar(self.request.GET, period)
+        ctx["period_q"] = period.query()
+        metric = "footage" if self.request.GET.get("chart") == "footage" else "credits"
+        starts = charts.bucket_starts(period.start, period.end, period.unit)
+        if metric == "footage":
+            rows, series = stats.footage_rows(totals["footage"]["points"], starts, period.unit)
+        else:
+            rows, series = charts.credits_between(UsageEvent.objects.all(), period.start, period.end,
+                                                  period.unit, split="tier")
+        ctx["chart"] = _period_chart(rows, [UserProfile.Tier(s).label if s in UserProfile.Tier.values
+                                            else "Other" for s in series], period,
+                                     "Hours analyzed" if metric == "footage" else "Credits")
+        ctx["chart_metric"] = metric
+        ctx["chart_links"] = {m: _with(self.request.GET, chart=None if m == "credits" else m)
+                              for m in ("credits", "footage")}
+        top = (stats.users_with_totals(period.start, period.end).filter(period_credits__gt=0)
+               .order_by("-period_credits")[:8])
+        by_user = totals["footage"]["by_user"]
+        ctx["top"] = [{"user": u, "tier": stats.tier_label(u),
+                       "footage_hours": by_user.get(u.pk, 0) / 3600} for u in top]
         ctx["recent"] = _recent_activity(12)
         from apps.videos import retention
         due = retention.preview()
@@ -98,7 +116,8 @@ class UserListView(PlatformPage):
 
     def _rows(self):
         g = self.request.GET
-        qs = stats.users_with_totals()
+        self.period = period = periods.from_request(g)
+        qs = stats.users_with_totals(period.start, period.end)
         q = g.get("q", "").strip()
         if q:
             qs = qs.filter(Q(username__icontains=q) | Q(email__icontains=q)
@@ -109,12 +128,17 @@ class UserListView(PlatformPage):
             qs = qs.filter(is_superuser=True)
         elif tier in UserProfile.Tier.values:
             qs = qs.filter(profile__tier=tier, is_superuser=False)
+        # Active = did something in BeeMonitor (stats.active_user_ids), not
+        # just signed in or had a unit upload.
+        now = timezone.now()
+        monthly = stats.monthly_active_ids(now)
         active = g.get("active", "")
-        if active in ("7", "30"):
-            cutoff = timezone.now() - timedelta(days=int(active))
-            qs = qs.filter(Q(profile__last_seen_at__gte=cutoff) | Q(last_login__gte=cutoff))
+        if active == "30":
+            qs = qs.filter(pk__in=monthly)
+        elif active == "7":
+            qs = qs.filter(pk__in=stats.active_user_ids(now - timedelta(days=7), now))
         qs = qs.order_by(SORTS.get(g.get("sort", ""), SORTS["credits"]), "username")
-        rows = [{"user": u, "tier": stats.tier_label(u), "status": stats.status(u),
+        rows = [{"user": u, "tier": stats.tier_label(u), "status": stats.status(u, monthly),
                  "hours": u.life_seconds / 3600,
                  "active": _ago(max(filter(None, [u.last_seen, u.last_login]), default=None))}
                 for u in qs]
@@ -130,22 +154,24 @@ class UserListView(PlatformPage):
         params = self.request.GET.copy()
         params.pop("page", None)
         ctx.update(page=page, total=len(rows), query=params.urlencode(), g=self.request.GET,
-                   tiers=UserProfile.Tier.choices, sorts=SORTS)
+                   tiers=UserProfile.Tier.choices, sorts=SORTS,
+                   period_bar=periods.bar(self.request.GET, self.period),
+                   period_q=self.period.query())
         return ctx
 
-    @staticmethod
-    def _csv(rows):
+    def _csv(self, rows):
         resp = HttpResponse(content_type="text/csv")
         resp["Content-Disposition"] = f'attachment; filename="beemonitor-users-{timezone.localdate()}.csv"'
         w = csv.writer(resp)
-        w.writerow(["username", "email", "name", "organization", "tier", "credits_this_month",
-                    "gpu_cost_usd_this_month", "lifetime_gpu_hours", "storage_gb", "units", "clips",
+        p = self.period
+        w.writerow(["period_from", "period_to"] + ["username", "email", "name", "organization", "tier",
+                    "credits_in_period", "gpu_cost_usd_in_period", "lifetime_gpu_hours", "storage_gb", "units", "clips",
                     "joined", "last_login", "last_seen", "status"])
         for r in rows:
             u = r["user"]
             w.writerow([
-                u.username, u.email, u.get_full_name(), getattr(getattr(u, "profile", None), "organization", ""),
-                r["tier"], f"{u.month_credits:.2f}", f"{u.month_cost:.2f}", f"{u.life_seconds / 3600:.2f}",
+                p.start, p.end, u.username, u.email, u.get_full_name(), getattr(getattr(u, "profile", None), "organization", ""),
+                r["tier"], f"{u.period_credits:.2f}", f"{u.period_cost:.2f}", f"{u.life_seconds / 3600:.2f}",
                 f"{u.storage_bytes / 1e9:.2f}", u.units, u.clips, u.date_joined.date(),
                 u.last_login or "", u.last_seen or "", r["status"][0],
             ])
@@ -159,22 +185,25 @@ class UserDetailView(PlatformPage):
 
     def get_context_data(self, **kwargs):
         ctx = super().get_context_data(**kwargs)
-        u = get_object_or_404(stats.users_with_totals(), pk=kwargs["pk"])
+        period = periods.from_request(self.request.GET)
+        u = get_object_or_404(stats.users_with_totals(period.start, period.end), pk=kwargs["pk"])
         profile, _ = UserProfile.objects.get_or_create(user=u)
         quota.expire_tier(profile)
         events = UsageEvent.objects.filter(user=u)
-        weeks, series = charts.credits_by_period(events, split="kind")
+        rows, series = charts.credits_between(events, period.start, period.end, period.unit)
         life = events.aggregate(cost=Sum("cost_usd"), cr=Sum("credits"))
         shown = self.request.session.pop(TEMP_PASSWORD_KEY, None)
         ctx.update(
             temp_password=shown["password"] if shown and shown["user"] == u.pk else None,
             u=u, profile=profile, tier=stats.tier_label(u), status=stats.status(u),
+            period_bar=periods.bar(self.request.GET, period), period_q=period.query(),
+            footage_hours=stats.footage(period.start, period.end, user=u)["seconds"] / 3600,
             unlimited=quota.is_unlimited(u),
             left=quota.available(u), pending=quota.pending(u),
             requests=AccountRequest.objects.filter(user=u)[:10],
             life_cost=life["cost"] or 0, life_credits=life["cr"] or 0, life_hours=u.life_seconds / 3600,
-            chart=charts.stacked(weeks, [UsageEvent.Kind(s).label if s in UsageEvent.Kind.values else s
-                                         for s in series], "Week starting"),
+            chart=_period_chart(rows, [UsageEvent.Kind(s).label if s in UsageEvent.Kind.values else s
+                                       for s in series], period),
             usage=_usage_rows(events.order_by("-created_at")[:25]),
             units=Device.objects.filter(owner=u).order_by("-last_seen_at"),
             logins=LoginEvent.objects.filter(user=u)[:15],
@@ -185,6 +214,24 @@ class UserDetailView(PlatformPage):
             pro_default_until=(timezone.localdate() + timedelta(days=PRO_DEFAULT_DAYS)).isoformat(),
         )
         return ctx
+
+
+def _period_chart(rows, labels, period, y_title="Credits"):
+    """The stacked bars for a period: dates under about eight of the bars."""
+    title = {"day": "Day", "week": "Week starting", "month": "Month"}[period.unit]
+    return charts.stacked(rows, labels, title, label_every=max(1, round(len(rows) / 8)),
+                          y_title=y_title, date_format="M Y" if period.unit == "month" else "M j")
+
+
+def _with(get, **changes):
+    """The current query string with ``changes`` (None removes a key)."""
+    q = get.copy()
+    for k, v in changes.items():
+        q.pop(k, None)
+        if v is not None:
+            q[k] = v
+    q.pop("page", None)
+    return "?" + q.urlencode()
 
 
 def _usage_rows(events):
@@ -436,7 +483,7 @@ class ActivityView(PlatformPage):
         failed = (LoginEvent.objects.filter(success=False, created_at__gte=week_ago)
                   .values("username").annotate(n=Count("id")).order_by("-n")[:20])
         ctx["failed"] = failed
-        top = stats.users_with_totals().filter(month_credits__gt=0).order_by("-month_credits")[:10]
+        top = stats.users_with_totals().filter(period_credits__gt=0).order_by("-period_credits")[:10]
         ctx["top"] = [{"user": u, "tier": stats.tier_label(u)} for u in top]
         out = [u for u in User.objects.filter(is_active=True).select_related("profile")
                if not quota.is_unlimited(u) and quota.available(u) <= 0]
