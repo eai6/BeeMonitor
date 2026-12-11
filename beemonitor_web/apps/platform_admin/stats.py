@@ -105,6 +105,12 @@ def active_user_ids(since, until):
 
     ids = set(between(PipelineRun.objects.filter(scheduled=False), "started_at")
               .values_list("user_id", flat=True).distinct())
+    # Analyses started from the analysis form or the API have a job and no
+    # run; a scheduled run's job is the unit's doing, not a person's.
+    scheduled_jobs = (PipelineRun.objects.filter(scheduled=True).exclude(gpu_job_id=None)
+                      .values("gpu_job_id"))
+    ids |= set(between(Job.objects.exclude(pk__in=scheduled_jobs), "created_at")
+               .values_list("user_id", flat=True).distinct())
     for model in (EventReview, TripReview, InteractionReview):
         ids |= set(between(model.objects.all(), "updated_at").values_list("user_id", flat=True).distinct())
     for model in (ClipReview, AddedEvent, AddedInteraction, PreAnnotationTask,
@@ -120,6 +126,57 @@ def monthly_active_ids(now=None):
     """Monthly active users: anyone active in the last ``ACTIVE_DAYS`` days."""
     now = now or timezone.now()
     return active_user_ids(now - timedelta(days=ACTIVE_DAYS), now)
+
+
+def _beat_between(device_id, since, until):
+    """Whether a unit sent a heartbeat in the window. Asked one unit at a
+    time: the (device, minute) index answers it at once, where a scan of every
+    unit's minutes would read millions of rows."""
+    from apps.devices.models import DeviceHealthSample
+
+    return DeviceHealthSample.objects.filter(device_id=device_id, minute__gte=since,
+                                             minute__lt=until).exists()
+
+
+def _candidates(since):
+    """Units that could have reported since ``since``: seen at or after it."""
+    return list(Device.objects.filter(last_seen_at__gte=since)
+                .values_list("pk", "owner__profile__tier"))
+
+
+def units_reporting(since, until):
+    """The units that sent a heartbeat or uploaded a clip from ``since`` up to
+    ``until`` (aware datetimes)."""
+    ids = set(Video.everything.filter(uploaded_at__gte=since, uploaded_at__lt=until)
+              .exclude(device=None).values_list("device_id", flat=True).distinct())
+    ids |= {pk for pk, _ in _candidates(since)
+            if pk not in ids and _beat_between(pk, since, until)}
+    return ids
+
+
+def unit_rows(period, starts):
+    """Units reporting per bar, split by their owner's tier: each unit once a bar."""
+    from datetime import datetime, time
+
+    from django.db.models.functions import TruncDay, TruncMonth, TruncWeek
+
+    from apps.accounts import charts
+
+    trunc = {"day": TruncDay, "week": TruncWeek, "month": TruncMonth}[period.unit]
+    tiers = {}
+    uploads = (Video.everything.exclude(device=None)
+               .filter(uploaded_at__gte=period.since, uploaded_at__lt=period.until)
+               .annotate(p=trunc("uploaded_at"))
+               .values_list("p", "device_id", "device__owner__profile__tier").distinct())
+    for p, device_id, tier in uploads:
+        tiers[(charts.bucket_of(p.date(), period.unit), device_id)] = tier or ""
+    edges = [timezone.make_aware(datetime.combine(d, time.min)) for d in starts]
+    edges.append(period.until)
+    for pk, tier in _candidates(period.since):
+        for bar, since, until in zip(starts, edges, edges[1:]):
+            if (bar, pk) not in tiers and _beat_between(pk, max(since, period.since), until):
+                tiers[(bar, pk)] = tier or ""
+    return charts.series_rows([(bar, tier, 1.0) for (bar, _), tier in tiers.items()], starts)
 
 
 def footage(start, end, user=None):
@@ -203,6 +260,7 @@ def period_totals(period):
         until = min(now, timezone.make_aware(timezone.datetime.combine(
             last + timedelta(days=1), timezone.datetime.min.time())))
         mau.append({"month": first, "n": len(active_user_ids(since, until)),
+                    "units": len(units_reporting(since, until)),
                     "to_date": last >= timezone.localdate()})
     return {
         "credits": agg["cr"] or Decimal(0),
@@ -218,6 +276,8 @@ def period_totals(period):
         "by_kind": by_kind,
         "new_users": User.objects.filter(date_joined__gte=period.since,
                                          date_joined__lt=period.until).count(),
+        "new_units": Device.objects.filter(created_at__gte=period.since,
+                                           created_at__lt=period.until).count(),
         "mau": mau,
     }
 
@@ -235,6 +295,10 @@ def overview():
         "users": User.objects.count(),
         "new_this_week": User.objects.filter(date_joined__gte=week_ago).count(),
         "mau": len(monthly_active_ids(now)),
+        # Activated: enrolled and has reported at least once.
+        "units": Device.objects.filter(is_active=True).exclude(last_seen_at=None).count(),
+        "units_30d": len(units_reporting(now - timedelta(days=30), now)),
+        "units_7d": len(units_reporting(week_ago, now)),
         "wau": len(active_user_ids(week_ago, now)),
         "storage_bytes": storage,
         "tiers": [{"label": UserProfile.Tier(t).label, "n": n} for t, n in sorted(tiers.items())],

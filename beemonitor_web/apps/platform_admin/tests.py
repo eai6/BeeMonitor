@@ -227,6 +227,68 @@ class MonthlyActiveUserTests(TestCase):
         self.assertIn(len(ctx["p"]["mau"]), (3, 4))
 
 
+class UnitTests(TestCase):
+    """Units: activated = enrolled and reported once; reporting = a heartbeat
+    or an upload in the window, each unit once."""
+
+    def setUp(self):
+        from apps.devices.models import Device
+        self.owner = User.objects.create_user("owner")
+        now = timezone.now()
+        self.on = Device.objects.create(owner=self.owner, name="A", key_hash="ua", prefix="bmk_ua",
+                                        last_seen_at=now)
+        self.quiet = Device.objects.create(owner=self.owner, name="B", key_hash="ub", prefix="bmk_ub",
+                                           last_seen_at=now - timedelta(days=60))
+        Device.objects.create(owner=self.owner, name="C", key_hash="uc", prefix="bmk_uc")
+
+    def beat(self, device, when):
+        from apps.devices.models import DeviceHealthSample
+        DeviceHealthSample.objects.create(device=device, minute=when.replace(second=0, microsecond=0))
+
+    def test_activated_and_reporting(self):
+        from apps.platform_admin import stats
+        from apps.videos.models import Video
+        now = timezone.now()
+        self.beat(self.on, now - timedelta(hours=1))
+        self.beat(self.on, now - timedelta(hours=2))
+        Video.objects.create(user=self.owner, device=self.on, title="c.mp4", storage_key="u/c.mp4",
+                             file_size_bytes=1)
+        self.beat(self.quiet, now - timedelta(days=60))
+        o = stats.overview()
+        self.assertEqual((o["units"], o["units_30d"], o["units_7d"]), (2, 1, 1))
+
+    def test_the_units_chart_counts_each_unit_once_a_bar(self):
+        from apps.accounts import charts
+        from apps.platform_admin import period as periods, stats
+        now = timezone.now()
+        for h in (1, 2, 3):
+            self.beat(self.on, now - timedelta(hours=h))
+        p = periods.from_request({"range": "3m"})
+        rows, series = stats.unit_rows(p, charts.bucket_starts(p.start, p.end, p.unit))
+        self.assertEqual(sum(r["total"] for r in rows), 1)
+        admin = User.objects.create_superuser("boss", "boss@example.com", "pw-12345678")
+        self.client.force_login(admin)
+        r = self.client.get(reverse("platform_admin:overview"), {"chart": "units", "range": "3m"})
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.context["p"]["mau"][-1]["units"], 1)
+
+
+class JobActivityTests(TestCase):
+    def test_an_analysis_without_a_run_counts_and_a_scheduled_one_does_not(self):
+        from apps.analysis.models import Job
+        from apps.pipelines.models import Pipeline, PipelineRun
+        from apps.platform_admin import stats
+        from apps.videos.models import Video
+        person, unit_owner = User.objects.create_user("person"), User.objects.create_user("unitowner")
+        v = Video.objects.create(user=person, title="c.mp4", storage_key="j/c.mp4", file_size_bytes=1)
+        Job.objects.create(user=person, video=v, modal_job_id="j1")
+        auto = Job.objects.create(user=unit_owner, video=v, modal_job_id="j2")
+        run = PipelineRun.objects.create(pipeline=Pipeline.objects.create(user=unit_owner, title="P"),
+                                         user=unit_owner, scheduled=True, started_at=timezone.now())
+        PipelineRun.objects.filter(pk=run.pk).update(gpu_job_id=auto.pk)
+        self.assertEqual(stats.monthly_active_ids(), {person.pk})
+
+
 @override_settings(EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend")
 class ActionTests(TestCase):
     def setUp(self):

@@ -36,6 +36,9 @@ from . import stats
 
 User = get_user_model()
 
+# What the overview's bars can count.
+CHART_METRICS = {"credits": "Credits", "footage": "Hours analyzed", "units": "Units reporting"}
+
 SORTS = {
     "credits": "-period_credits", "lifetime": "-life_seconds", "storage": "-storage_bytes",
     "clips": "-clips", "units": "-units", "joined": "-date_joined", "login": "-last_login",
@@ -79,19 +82,23 @@ class OverviewView(PlatformPage):
         ctx["p"] = totals = stats.period_totals(period)
         ctx["period_bar"] = periods.bar(self.request.GET, period)
         ctx["period_q"] = period.query()
-        metric = "footage" if self.request.GET.get("chart") == "footage" else "credits"
+        metric = self.request.GET.get("chart")
+        metric = metric if metric in CHART_METRICS else "credits"
         starts = charts.bucket_starts(period.start, period.end, period.unit)
         if metric == "footage":
             rows, series = stats.footage_rows(totals["footage"]["points"], starts, period.unit)
+        elif metric == "units":
+            rows, series = stats.unit_rows(period, starts)
         else:
             rows, series = charts.credits_between(UsageEvent.objects.all(), period.start, period.end,
                                                   period.unit, split="tier")
         ctx["chart"] = _period_chart(rows, [UserProfile.Tier(s).label if s in UserProfile.Tier.values
                                             else "Other" for s in series], period,
-                                     "Hours analyzed" if metric == "footage" else "Credits")
+                                     CHART_METRICS[metric])
         ctx["chart_metric"] = metric
-        ctx["chart_links"] = {m: _with(self.request.GET, chart=None if m == "credits" else m)
-                              for m in ("credits", "footage")}
+        ctx["chart_links"] = [{"label": label, "on": m == metric,
+                               "href": _with(self.request.GET, chart=None if m == "credits" else m)}
+                              for m, label in CHART_METRICS.items()]
         top = (stats.users_with_totals(period.start, period.end).filter(period_credits__gt=0)
                .order_by("-period_credits")[:8])
         by_user = totals["footage"]["by_user"]
